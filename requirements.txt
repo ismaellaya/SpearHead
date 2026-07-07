@@ -1,0 +1,40 @@
+python-dotenv>=1.0.0,<2.0.0
+neo4j>=5.0.0,<6.0.0
+pytest>=7.0.0
+requests>=2.0.0
+
+#Local LLMs
+#transformers>=4.0.0
+#torch>=2.0.0
+
+
+google-generativeai>=0.3.0
+json-repair>=0.30.0
+duckduckgo-search>=6.0.0
+ddgs>=9.10.0
+
+# FastAPI Dashboard Backend
+fastapi>=0.104.0,<1.0.0
+uvicorn[standard]>=0.24.0
+websockets>=12.0
+pydantic>=2.0.0,<3.0.0
+
+# Pro features (HTML reports + PDF export):
+#   pip install spearhead_pro-1.0.0-py3-none-any.whl
+
+# Graph analytics
+networkx>=3.0
+
+# OSINT domain intelligence tools (no API key required)
+python-whois>=0.9.0
+dnspython>=2.4.0
+
+# Optional OSINT — social media scraping via Apify cloud actors
+apify-client>=1.6.0
+
+# Text normalization (used in phishing detector for homoglyph/Cyrillic transliteration)
+unidecode>=1.3.0
+
+# Additional LLM providers
+anthropic>=0.40.0
+openai>=1.50.0

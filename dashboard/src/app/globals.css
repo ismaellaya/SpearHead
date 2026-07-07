@@ -1,0 +1,314 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --bg-dark: #e8e8ed;
+  --bg-main: #ececf1;
+  --bg-card: #f4f4f8;
+  --bg-elevated: #ffffff;
+  --border-color: #d1d1d6;
+  --scrollbar-thumb-hover: #b0b0b8;
+  --text-primary: #1d1d1f;
+  --text-muted: #5a5a65;
+  --spear-red: #e62e2e;
+  --neon-green: #00a651;
+  --neon-cyan: #008f8f;
+}
+
+.dark {
+  --bg-dark: #0a0a0f;
+  --bg-main: #0f0f14;
+  --bg-card: #16161d;
+  --bg-elevated: #1c1c26;
+  --border-color: #2a2a3a;
+  --scrollbar-thumb-hover: #3a3a4a;
+  --text-primary: #f5f5f7;
+  --text-muted: #86868b;
+  --spear-red: #ff4444;
+  --neon-green: #00ff88;
+  --neon-cyan: #00ffcc;
+}
+
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+html {
+  color-scheme: light;
+}
+
+html.dark {
+  color-scheme: dark;
+}
+
+body {
+  background: linear-gradient(135deg, var(--bg-dark) 0%, var(--bg-main) 100%);
+  color: var(--text-primary);
+  font-family: var(--font-geist-sans), sans-serif;
+  font-weight: 400; /* Regular weight for data/body */
+  min-height: 100vh;
+  line-height: 1.6; /* Increased line height for better breathing room */
+}
+
+/* Typography Hierarchy */
+h1, h2, h3, h4, h5, h6 {
+  font-weight: 600; /* Semibold for titles */
+  letter-spacing: -0.02em; /* Slight tightening for titles */
+  color: var(--text-primary);
+}
+
+/* Tabular Numbers for Data */
+.tabular-nums, .data-value, .numeric {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum";
+}
+
+/* Custom Scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--bg-dark);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-color);
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-thumb-hover);
+}
+
+/* Utility class for specific containers */
+.custom-scrollbar::-webkit-scrollbar {
+  width: 6px;
+}
+
+.custom-scrollbar::-webkit-scrollbar-track {
+  background: rgba(0, 0, 0, 0.2);
+}
+
+.custom-scrollbar::-webkit-scrollbar-thumb {
+  background: var(--border-color);
+  border-radius: 3px;
+}
+
+.custom-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: var(--spear-red);
+}
+
+/* Glowing Elements */
+.glow-red {
+  box-shadow: 0 0 20px rgba(255, 68, 68, 0.4);
+}
+
+.glow-green {
+  box-shadow: 0 0 20px rgba(0, 255, 136, 0.4);
+}
+
+.glow-cyan {
+  box-shadow: 0 0 20px rgba(0, 255, 204, 0.4);
+}
+
+/* Text Glow Effect */
+.text-glow-red {
+  text-shadow: 0 0 10px rgba(255, 68, 68, 0.6);
+}
+
+.text-glow-green {
+  text-shadow: 0 0 10px rgba(0, 255, 136, 0.6);
+}
+
+/* Animated Border */
+.animated-border {
+  position: relative;
+}
+
+.animated-border::before {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  background: linear-gradient(45deg, var(--spear-red), var(--neon-cyan), var(--spear-red));
+  background-size: 200% 200%;
+  animation: borderGlow 3s ease-in-out infinite;
+  border-radius: inherit;
+  z-index: -1;
+  opacity: 0.5;
+}
+
+@keyframes borderGlow {
+  0%, 100% { background-position: 0% 50%; }
+  50% { background-position: 100% 50%; }
+}
+
+/* Scanline Effect */
+.scanlines::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: repeating-linear-gradient(
+    0deg,
+    transparent,
+    transparent 2px,
+    rgba(0, 0, 0, 0.1) 2px,
+    rgba(0, 0, 0, 0.1) 4px
+  );
+  pointer-events: none;
+}
+
+/* Pulse Animation */
+@keyframes pulse-glow {
+  0%, 100% { opacity: 0.6; }
+  50% { opacity: 1; }
+}
+
+.pulse-glow {
+  animation: pulse-glow 2s ease-in-out infinite;
+}
+
+/* Grid Background */
+.grid-bg {
+  background-image: 
+    linear-gradient(rgba(255, 68, 68, 0.03) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 68, 68, 0.03) 1px, transparent 1px);
+  background-size: 40px 40px;
+}
+
+/* Terminal Style */
+.terminal-text {
+  font-family: var(--font-geist-mono), 'JetBrains Mono', 'Fira Code', monospace;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+/* Card Styles */
+.card-spear {
+  background: linear-gradient(180deg, var(--bg-card) 0%, var(--bg-dark) 100%);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+}
+
+/* Button Styles */
+.btn-spear {
+  background: linear-gradient(135deg, var(--spear-red) 0%, #aa2222 100%);
+  color: white;
+  padding: 10px 20px;
+  border-radius: 6px;
+  font-weight: 600;
+  transition: all 0.2s ease;
+  border: none;
+  cursor: pointer;
+}
+
+.btn-spear:hover {
+  box-shadow: 0 0 20px rgba(255, 68, 68, 0.5);
+  transform: translateY(-1px);
+}
+
+.btn-spear:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  transform: none;
+  box-shadow: none;
+}
+
+/* Input Styles */
+.input-spear {
+  background: var(--bg-dark);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  padding: 10px 14px;
+  color: var(--text-primary);
+  font-family: inherit;
+  width: 100%;
+  transition: all 0.2s ease;
+}
+
+.input-spear:focus {
+  outline: none;
+  border-color: var(--spear-red);
+  box-shadow: 0 0 10px rgba(255, 68, 68, 0.2);
+}
+
+.input-spear::placeholder {
+  color: var(--text-muted);
+}
+
+/* ── Stop Pipeline Button — Apple style ───────────────────────────────────── */
+
+.cancel-pipeline-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  width: 100%;
+  height: 44px;
+  padding: 0 16px;
+  background: linear-gradient(to bottom, #ff4f4f, #e53030);
+  border: none;
+  border-radius: 10px;
+  cursor: pointer;
+  box-shadow:
+    0 1px 3px rgba(0, 0, 0, 0.35),
+    0 4px 12px rgba(229, 48, 48, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  transition:
+    filter 0.15s ease,
+    transform 0.12s ease,
+    box-shadow 0.15s ease;
+}
+
+.cancel-pipeline-btn:hover {
+  filter: brightness(1.08);
+  box-shadow:
+    0 1px 4px rgba(0, 0, 0, 0.4),
+    0 6px 18px rgba(229, 48, 48, 0.38),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+.cancel-pipeline-btn:active {
+  transform: scale(0.975);
+  filter: brightness(0.94);
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.35),
+    0 2px 6px rgba(229, 48, 48, 0.22),
+    inset 0 1px 0 rgba(0, 0, 0, 0.08);
+}
+
+.cancel-pipeline-btn__icon {
+  color: rgba(255, 255, 255, 0.9);
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.cancel-pipeline-btn__label {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: #ffffff;
+}
+
+.cancel-pipeline-btn__sub {
+  font-size: 11px;
+  font-weight: 400;
+  color: rgba(255, 255, 255, 0.62);
+  letter-spacing: 0;
+}
+
+/* Node Colors for Legend */
+.node-target { background-color: #ff4444; }
+.node-person { background-color: #ff6b6b; }
+.node-email { background-color: #ff8888; }
+.node-domain { background-color: #00ff88; }
+.node-url { background-color: #00ffcc; }
+.node-file { background-color: #ffaa00; }
+.node-org { background-color: #aa66ff; }
+.node-strategy { background-color: #ff00ff; }
+.node-attack { background-color: #ff0066; }

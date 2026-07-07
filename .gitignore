@@ -1,0 +1,29 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+
+# Environment & secrets
+.env
+*.env.local
+
+# Runtime output
+data/
+results/
+logs/
+scout_results.json
+
+# Editor
+.vscode/
+
+# Misc
+*.tex
+.mcp.json
+.dockerignore
+
+# Private directories (not included in public release)
+landing/
+tests/
+docs/
+spearhead-pro/
