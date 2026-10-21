@@ -11,8 +11,77 @@ import json
 import yaml
 import os
 import re
+import unicodedata
+from urllib.parse import urlparse
 
 log = get_logger("profiler")
+
+
+def _name_tokens(name: str) -> set:
+    """Accent/case/punctuation-insensitive token set ("Martínez" == "martinez")."""
+    ascii_name = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode()
+    return set(re.findall(r"[a-z0-9]+", ascii_name.lower()))
+
+
+def _is_target_alias(entity_name: str, target_name: str) -> bool:
+    """True if a Person entity is the target itself or a fuller/shorter form of
+    its name (e.g. "Ismael Laya Martínez" for target "Ismael Laya")."""
+    ent, tgt = _name_tokens(entity_name), _name_tokens(target_name)
+    if not ent or not tgt:
+        return False
+    return ent == tgt or tgt <= ent or (len(ent) >= 2 and ent <= tgt)
+
+
+# Domain -> display name for platforms whose node name should not be the raw domain.
+_PLATFORM_NAMES = {
+    "github.com": "GitHub", "gitlab.com": "GitLab", "linkedin.com": "LinkedIn",
+    "facebook.com": "Facebook", "instagram.com": "Instagram", "tiktok.com": "TikTok",
+    "x.com": "X", "twitter.com": "X", "youtube.com": "YouTube", "reddit.com": "Reddit",
+    "medium.com": "Medium", "hackthebox.com": "Hack The Box", "tryhackme.com": "TryHackMe",
+}
+
+
+def infer_platform(handle: str, sources: list) -> str:
+    """Platform of a username, from the first OSINT link whose path contains it."""
+    needle = handle.lstrip("@").lower()
+    if not needle:
+        return ""
+    for source in sources:
+        link = (source.get("link") or "") if isinstance(source, dict) else ""
+        parsed = urlparse(link)
+        if needle in parsed.path.lower():
+            domain = parsed.netloc.lower().removeprefix("www.")
+            for known, display in _PLATFORM_NAMES.items():
+                if domain == known or domain.endswith("." + known):
+                    return display
+            return domain
+    return ""
+
+
+def dedupe_entities(entities: list, target_name: str) -> tuple:
+    """Drop entities that duplicate the target or each other.
+
+    Returns (unique_entities, target_aliases). Person entities naming the target
+    become aliases instead of separate nodes; later entities whose normalized
+    name was already seen are dropped (the LLM often repeats them).
+    """
+    unique, aliases, seen = [], [], set()
+    for entity in entities:
+        if not isinstance(entity, dict) or not isinstance(entity.get("name"), str):
+            continue
+        name = entity["name"].strip()
+        if not name:
+            continue
+        if str(entity.get("type", "")).lower() == "person" and _is_target_alias(name, target_name):
+            if name != target_name and name not in aliases:
+                aliases.append(name)
+            continue
+        key = " ".join(sorted(_name_tokens(name))) or name.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(entity)
+    return unique, aliases
 
 class ProfilerAgent(BaseAgent):
     """Profiler agent: analyzes OSINT data and structures it in Neo4j.
@@ -407,6 +476,21 @@ class ProfilerAgent(BaseAgent):
 
         log.info("Infrastructure nodes processed for domains: %s", ", ".join(known_domains))
 
+    def _link_username_platform(self, username_id, platform, target_name, source_context, confidence):
+        """Username-[ON_PLATFORM]->Website, reusing the platform node if it exists."""
+        existing = self.db.find_node(platform)
+        if existing:
+            platform_id = existing["id"]
+        else:
+            platform_id = self.db.create_node("Website", {
+                "name": platform,
+                "sources": json.dumps({target_name: source_context}, ensure_ascii=False),
+                "confidence": json.dumps({target_name: confidence}, ensure_ascii=False),
+                "date": datetime.now().strftime("%Y-%m-%d"),
+            })
+        if platform_id:
+            self.db.create_relationship(username_id, platform_id, "ON_PLATFORM")
+
     def run(self, scout_data, extensions=None, org_context=None):
         profiles = []
         system_prompt = self._load_prompt()
@@ -461,7 +545,8 @@ Extract and structure the information into a JSON object with this exact format:
   "psychological_profile": "Summary of professional interests, communication style, and behavioral patterns based on public data (max 300 chars)",
   "key_entities": [
     {{"name": "entity name", "type": "Company|Education|Website|Person|Topic|Location|Username|Email", "relationship": "WORKS_AT|INTERESTED_IN|REGISTERED_ON|RELATED_TO|EDUCATED_AT|LIVES_IN|HAS_USERNAME|HAS_EMAIL|HOSTED_BY|REGISTERED_BY|USES_SERVICE|ISSUED_BY", "confidence": "High|Medium|Low", "source_context": "Where this was found/inferred"}},
-    {{"name": "another entity", "type": "Company|Education|Website|Person|Topic|Location|Username|Email", "relationship": "Relationship Type", "confidence": "High|Medium|Low", "source_context": "Context"}}
+    {{"name": "another entity", "type": "Company|Education|Website|Person|Topic|Location|Username|Email", "relationship": "Relationship Type", "confidence": "High|Medium|Low", "source_context": "Context"}},
+    {{"name": "handle", "type": "Username", "relationship": "HAS_USERNAME", "platform": "Platform where this handle is used (GitHub, Instagram...)", "confidence": "High|Medium|Low", "source_context": "Context"}}
   ],
   "vulnerabilities": ["observable pattern 1", "observable pattern 2", "observable pattern 3"]
 }}
@@ -480,6 +565,13 @@ Relationship type guide (use the MOST SPECIFIC type, avoid RELATED_TO):
 - INTERESTED_IN: person is interested in this topic/technology
 - CERTIFIED_IN: person holds this certification
 - RELATED_TO: use ONLY as last resort when no specific type fits
+
+Deduplication rules (each real-world thing must appear ONCE in key_entities):
+- Do NOT include the target person, nor variants of their name (full name with second surname, nicknames). They are the root node already.
+- Online accounts: emit ONE Username entity with its "platform" field. Do NOT add a separate Website entity for that same platform — the platform is linked to the username automatically. Use REGISTERED_ON only for platforms where no handle is known.
+- One entity per certification/company/institution: merge acronyms and full names (e.g. "eJPTv2" and "eLearnSecurity Junior Penetration Tester" -> a single "eJPTv2" entity).
+- Do NOT add generic Topics that only restate a more specific entity already listed (e.g. skip "Penetration Testing" if the evidence is just a pentesting certification).
+- Omit entities that are not demonstrably about the target (unrelated documents, court cases, other people with the same name).
 
 Return ONLY valid JSON. Do not include markdown, code blocks, or any text outside the JSON object."""
 
@@ -551,6 +643,21 @@ Return ONLY valid JSON. Do not include markdown, code blocks, or any text outsid
                             if m:
                                 handle_pic_map[m.group(1).lower()] = s["image_url"]
 
+                    key_entities, target_aliases = dedupe_entities(
+                        analysis_json.get("key_entities", []), target_name
+                    )
+                    # Account platforms hang off the Username node, not the person.
+                    username_platforms = {
+                        id(e): (str(e.get("platform") or "").strip()
+                                or infer_platform(e["name"], item.get("sources", [])))
+                        for e in key_entities
+                        if str(e.get("type", "")).lower() == "username"
+                    }
+                    covered_platforms = {p.lower() for p in username_platforms.values() if p}
+                    dropped = len(analysis_json.get("key_entities", [])) - len(key_entities)
+                    if dropped:
+                        log.info("Dropped %d duplicate/self entities (aliases: %s)", dropped, target_aliases or "-")
+
                     # Check if node already exists in DB (generic match)
                     existing_node = self.db.find_node(target_name)
 
@@ -569,6 +676,8 @@ Return ONLY valid JSON. Do not include markdown, code blocks, or any text outsid
                             update_props["language"] = lang
                         if target_context:
                             update_props["notes"] = target_context
+                        if target_aliases:
+                            update_props["aliases"] = ", ".join(target_aliases)
                         self.db.update_node(target_id, update_props)
                     else:
                         # Only create a new node if it definitely doesn't exist
@@ -581,13 +690,15 @@ Return ONLY valid JSON. Do not include markdown, code blocks, or any text outsid
                             node_props["language"] = lang
                         if target_context:
                             node_props["notes"] = target_context
+                        if target_aliases:
+                            node_props["aliases"] = ", ".join(target_aliases)
                         target_id = self.db.create_node("Person", node_props)
 
                     # Create entity nodes and relationships
                     count_saved = 0
                     count_updated = 0
 
-                    for entity in analysis_json.get("key_entities", []):
+                    for entity in key_entities:
                         # Ensure entity has both 'name' and 'type' fields
                         if not isinstance(entity, dict):
                             continue
@@ -601,6 +712,10 @@ Return ONLY valid JSON. Do not include markdown, code blocks, or any text outsid
 
                         # Capitalize type properly (e.g., "company" -> "Company")
                         entity_type = entity_type.capitalize()
+
+                        if entity_type == "Website" and entity_name.lower() in covered_platforms:
+                            log.info("Website '%s' skipped — linked via its Username instead", entity_name)
+                            continue
 
                         # Extract and sanitize relationship type
                         rel_type = entity.get("relationship", "RELATED_TO").strip()
@@ -672,6 +787,11 @@ Return ONLY valid JSON. Do not include markdown, code blocks, or any text outsid
 
                         if ent_id:
                             self.db.create_relationship(target_id, ent_id, rel_type)
+                            platform = username_platforms.get(id(entity), "")
+                            if entity_type == "Username" and platform:
+                                self._link_username_platform(
+                                    ent_id, platform, target_name, source_context, confidence_level
+                                )
                     if count_saved > 0 or count_updated > 0:
                         log.info("Saved %d new entities and updated %d entities in Neo4j.", count_saved, count_updated)
 

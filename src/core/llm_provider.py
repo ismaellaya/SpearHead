@@ -2,6 +2,7 @@
 import requests
 import json
 import threading
+from typing import Optional
 import google.generativeai as genai
 from json_repair import repair_json
 from .config import config
@@ -50,6 +51,41 @@ MODEL_PRICING: dict[str, tuple[float, float]] = {
 }
 
 
+_OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models"
+_openrouter_pricing_cache: Optional[dict] = None
+_openrouter_pricing_lock = threading.Lock()
+
+
+def _openrouter_price(model: str) -> Optional[tuple]:
+    """(input_per_1m, output_per_1m) from OpenRouter's public model list.
+
+    OpenRouter IDs ("vendor/model") change too often for a static table. The
+    list is fetched once per process; on failure an empty cache is kept so we
+    never retry the network on every cost computation.
+    """
+    global _openrouter_pricing_cache
+    if "/" not in model:
+        return None
+    with _openrouter_pricing_lock:
+        if _openrouter_pricing_cache is None:
+            _openrouter_pricing_cache = {}
+            try:
+                resp = requests.get(_OPENROUTER_MODELS_URL, timeout=5)
+                resp.raise_for_status()
+                for entry in resp.json().get("data", []):
+                    pricing = entry.get("pricing") or {}
+                    try:
+                        _openrouter_pricing_cache[entry["id"]] = (
+                            float(pricing["prompt"]) * 1_000_000,
+                            float(pricing["completion"]) * 1_000_000,
+                        )
+                    except (KeyError, TypeError, ValueError):
+                        continue
+            except (requests.RequestException, ValueError) as e:
+                log.warning("Could not fetch OpenRouter pricing: %s", e)
+        return _openrouter_pricing_cache.get(model)
+
+
 def compute_cost(model: str, prompt_tokens: int, completion_tokens: int) -> dict:
     """Return a cost breakdown dict for the given model and token counts.
 
@@ -63,6 +99,9 @@ def compute_cost(model: str, prompt_tokens: int, completion_tokens: int) -> dict
             if model.startswith(key) or key.startswith(model):
                 pricing = MODEL_PRICING[key]
                 break
+
+    if pricing is None:
+        pricing = _openrouter_price(model)
 
     if pricing is None:
         return {
@@ -334,7 +373,7 @@ class LLMProvider:
         client = anthropic.Anthropic(api_key=config.anthropic_api_key)
         create_kwargs: dict = {
             "model": config.anthropic_model,
-            "max_tokens": 4096,
+            "max_tokens": config.llm_max_tokens,
             "messages": [{"role": "user", "content": prompt}],
         }
         if system_prompt:
@@ -353,41 +392,29 @@ class LLMProvider:
         return "".join(chunks)
 
     def _stream_openai(self, prompt: str, system_prompt: str = None, temperature: float = None, json_mode: bool = False, cb=None) -> str:
-        try:
-            import openai as openai_lib
-        except ImportError:
-            raise LLMConnectionError("openai package not installed. Run: pip install openai")
-        client = openai_lib.OpenAI(
-            api_key=config.openai_api_key,
-            base_url=config.openai_base_url or None,
-        )
-        messages = []
-        if system_prompt:
-            messages.append({"role": "system", "content": system_prompt})
-        messages.append({"role": "user", "content": prompt})
-        create_kwargs: dict = {
-            "model": config.openai_model,
-            "messages": messages,
-            "max_tokens": 4096,
-            "temperature": temperature if temperature is not None else 0.8,
-            "stream": True,
-        }
-        if json_mode:
-            create_kwargs["response_format"] = {"type": "json_object"}
-        stream = client.chat.completions.create(**create_kwargs)
-        chunks = []
-        prompt_tokens = completion_tokens = 0
-        for chunk in stream:
-            delta = chunk.choices[0].delta.content if chunk.choices else None
-            if delta:
-                if cb:
-                    cb(delta)
-                chunks.append(delta)
-            if hasattr(chunk, "usage") and chunk.usage:
-                prompt_tokens = chunk.usage.prompt_tokens
-                completion_tokens = chunk.usage.completion_tokens
-        self._update_usage(prompt_tokens, completion_tokens)
-        return "".join(chunks)
+        client = _openai_client()
+        for max_tokens, is_last in _truncation_budgets():
+            create_kwargs = _openai_kwargs(prompt, system_prompt, temperature, json_mode, max_tokens)
+            stream = client.chat.completions.create(**create_kwargs, stream=True)
+            chunks = []
+            prompt_tokens = completion_tokens = 0
+            finish_reason = None
+            for chunk in stream:
+                delta = chunk.choices[0].delta.content if chunk.choices else None
+                if delta:
+                    if cb:
+                        cb(delta)
+                    chunks.append(delta)
+                if chunk.choices and chunk.choices[0].finish_reason:
+                    finish_reason = chunk.choices[0].finish_reason
+                if hasattr(chunk, "usage") and chunk.usage:
+                    prompt_tokens = chunk.usage.prompt_tokens
+                    completion_tokens = chunk.usage.completion_tokens
+            self._update_usage(prompt_tokens, completion_tokens)
+            text = "".join(chunks)
+            if not _retry_after_truncation(text, finish_reason, max_tokens, is_last):
+                return text
+        return text
 
     def _generate_ollama(self, prompt: str, system_prompt: str = None, json_mode: bool = False, temperature: float = None, **kwargs) -> str:
         url = f"{config.ollama_base_url}/api/generate"
@@ -505,7 +532,7 @@ class LLMProvider:
             client = anthropic.Anthropic(api_key=config.anthropic_api_key)
             create_kwargs = {
                 "model": config.anthropic_model,
-                "max_tokens": 4096,
+                "max_tokens": config.llm_max_tokens,
                 "messages": [{"role": "user", "content": prompt}],
             }
             if system_prompt:
@@ -523,34 +550,90 @@ class LLMProvider:
 
     def _generate_openai(self, prompt: str, system_prompt: str = None, json_mode: bool = False, temperature: float = None, **kwargs) -> str:
         try:
-            import openai as openai_lib
-        except ImportError:
-            raise LLMConnectionError("openai package not installed. Run: pip install openai")
-        try:
-            client = openai_lib.OpenAI(
-                api_key=config.openai_api_key,
-                base_url=config.openai_base_url or None,
-            )
-            messages = []
-            if system_prompt:
-                messages.append({"role": "system", "content": system_prompt})
-            messages.append({"role": "user", "content": prompt})
-            create_kwargs = {
-                "model": config.openai_model,
-                "messages": messages,
-                "max_tokens": 4096,
-                "temperature": temperature if temperature is not None else 0.8,
-            }
-            if json_mode:
-                create_kwargs["response_format"] = {"type": "json_object"}
-            response = client.chat.completions.create(**create_kwargs)
-            self._update_usage(response.usage.prompt_tokens, response.usage.completion_tokens)
-            return response.choices[0].message.content or ""
+            client = _openai_client()
+            for max_tokens, is_last in _truncation_budgets():
+                create_kwargs = _openai_kwargs(prompt, system_prompt, temperature, json_mode, max_tokens)
+                response = client.chat.completions.create(**create_kwargs)
+                self._update_usage(response.usage.prompt_tokens, response.usage.completion_tokens)
+                text = response.choices[0].message.content or ""
+                if not _retry_after_truncation(text, response.choices[0].finish_reason, max_tokens, is_last):
+                    return text
+            return text
         except (LLMConnectionError, LLMBlockedError):
             raise
         except Exception as e:
             log.error("OpenAI generation failed: %s", e)
             raise LLMConnectionError(f"OpenAI generation failed: {e}") from e
+
+
+def _openai_client():
+    try:
+        import openai as openai_lib
+    except ImportError:
+        raise LLMConnectionError("openai package not installed. Run: pip install openai")
+    return openai_lib.OpenAI(
+        api_key=config.openai_api_key,
+        base_url=config.openai_base_url or None,
+    )
+
+
+def _openai_kwargs(prompt: str, system_prompt: str, temperature: float, json_mode: bool, max_tokens: int) -> dict:
+    messages = []
+    if system_prompt:
+        messages.append({"role": "system", "content": system_prompt})
+    messages.append({"role": "user", "content": prompt})
+    create_kwargs = {
+        "model": config.openai_model,
+        "messages": messages,
+        "max_tokens": max_tokens,
+        "temperature": temperature if temperature is not None else 0.8,
+    }
+    if json_mode:
+        create_kwargs["response_format"] = {"type": "json_object"}
+    return create_kwargs
+
+
+# Upper bound for the automatic retry after an empty, truncated response.
+_TRUNCATION_RETRY_CAP = 65536
+
+
+def _truncation_budgets():
+    """Yield (max_tokens, is_last): the configured budget, then one doubled retry."""
+    first = config.llm_max_tokens
+    retry = min(first * 2, _TRUNCATION_RETRY_CAP)
+    if retry <= first:
+        yield first, True
+        return
+    yield first, False
+    yield retry, True
+
+
+def _retry_after_truncation(text: str, finish_reason: str, max_tokens: int, is_last: bool) -> bool:
+    """True when the call should be repeated with a bigger budget.
+
+    Only an EMPTY truncated answer is retried — typical of reasoning models that
+    spend the whole budget thinking. A partial answer is kept (json-repair can
+    often recover it) to avoid paying for the call twice.
+    """
+    if finish_reason == "length" and not text.strip() and not is_last:
+        log.warning("LLM spent all max_tokens=%d without answering — retrying with double budget", max_tokens)
+        return True
+    _warn_if_truncated(text, finish_reason, max_tokens)
+    return False
+
+
+def _warn_if_truncated(text: str, finish_reason: str, max_tokens: int) -> None:
+    """Flag output cut off by max_tokens. Reasoning models (DeepSeek, o-series,
+    etc.) spend output tokens on thinking first, so a low LLM_MAX_TOKENS can
+    leave the visible answer empty and silently push agents onto fallbacks."""
+    if finish_reason != "length":
+        return
+    log.error(
+        "LLM output truncated at max_tokens=%d (%s). Raise LLM_MAX_TOKENS "
+        "(e.g. 16384) — reasoning models consume the budget before answering.",
+        max_tokens,
+        "empty response" if not text.strip() else f"{len(text)} chars kept",
+    )
 
 
 class LocalLLM(LLMProvider):

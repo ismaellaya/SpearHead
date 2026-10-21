@@ -2,6 +2,7 @@
 from .base_agent import BaseAgent
 from ..tools.registry import ToolRegistry
 from ..tools.base_tool import TargetType, RunContext
+from ..tools.source_filters import clean_person_sources, normalize_link
 from ..core.llm_provider import LLMProvider
 from ..core.graph_db import GraphDB
 from ..core.config import config
@@ -286,6 +287,19 @@ class ScoutAgent(BaseAgent):
                         org_domain_results.extend(items)
                     else:
                         combined_results.extend(items)
+
+            # Normalize links (tracking/session params) and, for person targets,
+            # drop results that do not actually name the person.
+            if is_domain or "@" in clean_target:
+                combined_results = [{**r, "link": normalize_link(r.get("link") or "")} for r in combined_results]
+            else:
+                combined_results, irrelevant = clean_person_sources(combined_results, clean_target)
+                if irrelevant:
+                    log.info(
+                        "Dropped %d result(s) that do not name '%s': %s",
+                        len(irrelevant), clean_target,
+                        "; ".join((r.get("title") or r.get("link") or "?")[:60] for r in irrelevant[:5]),
+                    )
 
             # Deduplicate by link, domain (max 3/domain), and snippet similarity; hard cap 50
             unique_results = self._deduplicate_sources(combined_results)

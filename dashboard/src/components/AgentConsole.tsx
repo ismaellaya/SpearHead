@@ -17,6 +17,7 @@ import {
 import TokenUsageWidget from './TokenUsageWidget';
 import { API_URL, apiFetch } from '@/lib/config';
 import { useWebSocket, useWSMessage } from '@/lib/WebSocketProvider';
+import { useResizableHeight } from '@/lib/useResizableHeight';
 
 interface LogEntry {
   timestamp: string;
@@ -39,7 +40,14 @@ interface AgentConsoleProps {
 function parseLogEntry(rawLog: string): LogEntry {
   const timestampMatch = rawLog.match(/^\[(\d{2}:\d{2}:\d{2})\]/);
   const timestamp = timestampMatch ? timestampMatch[1] : new Date().toLocaleTimeString();
-  const message = timestampMatch ? rawLog.substring(timestampMatch[0].length).trim() : rawLog;
+  const body = timestampMatch ? rawLog.substring(timestampMatch[0].length).trim() : rawLog;
+
+  // Backend tags WARNING+ records as "[LEVEL] message" — trust it over text heuristics
+  const levelMatch = body.match(/^\[(WARNING|ERROR|CRITICAL)\]\s*/);
+  const message = levelMatch ? body.substring(levelMatch[0].length) : body;
+  if (levelMatch) {
+    return { timestamp, message, type: levelMatch[1] === 'WARNING' ? 'warning' : 'error' };
+  }
 
   let type: LogEntry['type'] = 'info';
   if (message.includes('Phase')) type = 'phase';
@@ -53,6 +61,12 @@ function parseLogEntry(rawLog: string): LogEntry {
 export default function AgentConsole({ isMinimized = false, onToggle }: AgentConsoleProps) {
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const { isConnected } = useWebSocket();
+  const { height, isResizing, handleProps } = useResizableHeight({
+    storageKey: 'console_height',
+    defaultHeight: 256,
+    minHeight: 120,
+    maxViewportRatio: 0.85,
+  });
   const [copied, setCopied] = useState(false);
   const [isScrolledToBottom, setIsScrolledToBottom] = useState(true);
   const [logFilter, setLogFilter] = useState('');
@@ -226,7 +240,27 @@ export default function AgentConsole({ isMinimized = false, onToggle }: AgentCon
   }
 
   return (
-    <div className="h-64 bg-spear-bg-card border-t border-spear-border flex flex-col">
+    <div
+      className="relative shrink-0 bg-spear-bg-card border-t border-spear-border flex flex-col"
+      style={{ height }}
+    >
+      {/* Resize handle — drag the top edge; double-click resets */}
+      <div
+        role="separator"
+        aria-orientation="horizontal"
+        aria-label="Resize agent console"
+        aria-valuenow={height}
+        tabIndex={0}
+        title="Drag to resize · double-click to reset"
+        {...handleProps}
+        className="group absolute -top-1.5 inset-x-0 h-3 z-10 cursor-row-resize touch-none flex items-center justify-center outline-none"
+      >
+        <div
+          className={`h-0.5 w-full transition-colors ${
+            isResizing ? 'bg-spear-neon-cyan' : 'bg-transparent group-hover:bg-spear-neon-cyan/60 group-focus-visible:bg-spear-neon-cyan'
+          }`}
+        />
+      </div>
       {/* Console Header */}
       <div className="h-10 flex items-center justify-between px-4 border-b border-spear-border bg-spear-bg-dark">
         <div className="flex items-center gap-3">

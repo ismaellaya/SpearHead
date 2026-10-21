@@ -30,7 +30,7 @@ from queue import Queue
 import requests
 
 from .core.config import config
-from .core.graph_db import GraphDB
+from .core.graph_db import GraphDB, source_context_for
 from .core.logger import get_logger, setup_logging, set_log_sink
 from .core.exceptions import GraphDBConnectionError, GraphDBQueryError
 from .core.use_case import USE_CASES, USE_CASE_OPTIONS, get_use_case, is_setup_complete
@@ -478,6 +478,7 @@ class ConfigUpdate(BaseModel):
     openai_api_key: Optional[str] = None
     openai_model: Optional[str] = None
     openai_base_url: Optional[str] = None
+    llm_max_tokens: Optional[int] = Field(default=None, ge=256, le=200_000)
 
 class ToolConfigRequest(BaseModel):
     github_token: Optional[str] = None
@@ -562,7 +563,7 @@ _ENV_ALLOWED_KEYS: frozenset = frozenset({
     "LLM_PROVIDER", "OLLAMA_BASE_URL", "OLLAMA_MODEL", "OLLAMA_API_KEY",
     "GEMINI_API_KEY", "GEMINI_MODEL", "GOOGLE_API_KEY",
     "ANTHROPIC_API_KEY", "ANTHROPIC_MODEL",
-    "OPENAI_API_KEY", "OPENAI_MODEL", "OPENAI_BASE_URL",
+    "OPENAI_API_KEY", "OPENAI_MODEL", "OPENAI_BASE_URL", "LLM_MAX_TOKENS",
     "RESULTS_DIR", "GOOGLE_CSE_ID",
     "GITHUB_TOKEN", "HUNTER_API_KEY", "APIFY_API_TOKEN",
     "APIFY_ENABLED", "HIBP_API_KEY",
@@ -932,7 +933,8 @@ async def get_config():
         "openai_api_key": config.openai_api_key[:4] + "***" if config.openai_api_key else "",
         "openai_base_url": config.openai_base_url,
         "openai_model": config.openai_model,
-        "has_openai_key": bool(config.openai_api_key)
+        "has_openai_key": bool(config.openai_api_key),
+        "llm_max_tokens": config.llm_max_tokens,
     }
 
 @app.post("/config")
@@ -997,9 +999,15 @@ async def update_config(request: ConfigUpdate):
             config.openai_model = request.openai_model
             updates["OPENAI_MODEL"] = request.openai_model
 
-        if request.openai_base_url:
+        # Empty string is meaningful here: it clears the override and restores
+        # the default OpenAI endpoint.
+        if request.openai_base_url is not None:
             config.openai_base_url = request.openai_base_url
             updates["OPENAI_BASE_URL"] = request.openai_base_url
+
+        if request.llm_max_tokens:
+            config.llm_max_tokens = request.llm_max_tokens
+            updates["LLM_MAX_TOKENS"] = str(request.llm_max_tokens)
 
         # Persist to .env
         update_env_file(updates)
@@ -1773,14 +1781,16 @@ async def generate_email_for_node(node_id: str, variation: int = Query(default=1
             MATCH (n)-[r]->(m)
             WHERE elementId(n) = $id
               AND coalesce(m.annotation_status, '') <> 'false_positive'
+            OPTIONAL MATCH (m)-[:ON_PLATFORM]->(pl)
             RETURN type(r) AS rel, labels(m)[0] AS label, m.name AS name,
-                   m.source_context AS source_ctx, properties(m) AS mprops
+                   properties(m) AS mprops, head(collect(pl.name)) AS platform
             UNION
             MATCH (n)<-[r]-(m)
             WHERE elementId(n) = $id
               AND coalesce(m.annotation_status, '') <> 'false_positive'
+            OPTIONAL MATCH (m)-[:ON_PLATFORM]->(pl)
             RETURN type(r) AS rel, labels(m)[0] AS label, m.name AS name,
-                   m.source_context AS source_ctx, properties(m) AS mprops
+                   properties(m) AS mprops, head(collect(pl.name)) AS platform
             """,
             {"id": node_id},
         )
@@ -1809,8 +1819,8 @@ async def generate_email_for_node(node_id: str, variation: int = Query(default=1
             continue
         rel = rec.get("rel") or "RELATED_TO"
         label = rec.get("label") or "Unknown"
-        source_ctx = rec.get("source_ctx") or ""
         mprops = dict(rec.get("mprops") or {})
+        source_ctx = source_context_for(mprops, target_name)
         annotation = mprops.get("annotation_status", "")
         # Custom properties added via Edit Node (anything not internal/system)
         custom_node_props = {
@@ -1821,9 +1831,10 @@ async def generate_email_for_node(node_id: str, variation: int = Query(default=1
             "name": name,
             "type": label,
             "relationship": rel,
-            "source_context": source_ctx or mprops.get("source_context", ""),
+            "source_context": source_ctx,
             "confirmed": annotation == "confirmed",
             "custom_props": custom_node_props,
+            "platform": rec.get("platform") or "",
         }
         all_entities.append(entry)
         entities_by_rel[rel].append(entry)
@@ -1899,7 +1910,12 @@ async def generate_email_for_node(node_id: str, variation: int = Query(default=1
         if e["type"] == "Email" and "inferred" not in e.get("source_context", "").lower()
     ]
     # Websites / platforms the target is registered on
-    platforms = [e["name"] for e in all_entities if e["type"] == "Website"]
+    # Accounts are modelled Person->Username-[ON_PLATFORM]->Website, so the
+    # platform of each Username counts too (deduplicated, order preserved).
+    platforms = list(dict.fromkeys(
+        [e["name"] for e in all_entities if e["type"] == "Website"]
+        + [e["platform"] for e in all_entities if e["type"] == "Username" and e["platform"]]
+    ))
 
     # Role hint: look for leadership keywords in source_context of WORKS_AT nodes
     _leadership_kw = {"ceo", "cto", "co-founder", "founder", "director", "ciso",

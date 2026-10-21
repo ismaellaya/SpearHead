@@ -64,7 +64,7 @@ export const PREDEFINED_QUERIES = [
   },
   {
     name: "Digital Footprint",
-    query: "MATCH (p:Person)-[r:REGISTERED_ON]->(w:Website) RETURN p,r,w",
+    query: "MATCH (p:Person)-[r:HAS_USERNAME|REGISTERED_ON]->(n) OPTIONAL MATCH (n)-[r2:ON_PLATFORM]->(w:Website) RETURN p,r,n,r2,w",
     description: "Show registered accounts and websites",
   },
   {

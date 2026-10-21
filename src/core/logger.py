@@ -31,6 +31,17 @@ class _SinkHandler(logging.Handler):
                 pass  # never let logging errors crash the app
 
 
+class _SinkFormatter(logging.Formatter):
+    """Plain message for the dashboard; WARNING+ lines get a ``[LEVEL]`` prefix
+    so the console can colour them without guessing from the text."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        message = super().format(record)
+        if record.levelno >= logging.WARNING:
+            return f"[{record.levelname}] {message}"
+        return message
+
+
 def set_log_sink(callback: Optional[Callable[[str], None]]) -> None:
     """Register (or clear) the function that receives every log message."""
     global _log_sink
@@ -59,5 +70,5 @@ def setup_logging(level: int = logging.INFO) -> None:
 
     # Sink handler for dashboard / WebSocket forwarding
     sink = _SinkHandler()
-    sink.setFormatter(logging.Formatter("%(message)s"))  # plain for WS
+    sink.setFormatter(_SinkFormatter("%(message)s"))  # plain for WS, level-tagged if WARNING+
     root.addHandler(sink)

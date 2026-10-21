@@ -45,18 +45,18 @@ if ($Console) {
     $logsDir = "$PSScriptRoot\logs"
     if (-not (Test-Path $logsDir)) { New-Item -ItemType Directory -Path $logsDir | Out-Null }
 
-    $backendLog  = "$logsDir\backend.log"
-    $frontendLog = "$logsDir\frontend.log"
-
     Write-Host "[+] Starting FastAPI Backend on http://localhost:8000..." -ForegroundColor Cyan
     Write-Host "    Logs: logs\backend.log" -ForegroundColor DarkGray
-    Start-Process powershell -WindowStyle Hidden -ArgumentList "-Command", "cd '$PSScriptRoot'; .\.venv\Scripts\Activate.ps1; uvicorn src.api:app --host 0.0.0.0 --port 8000 --reload *> '$backendLog'"
+    # Redirect through cmd, not PowerShell: in PowerShell 5.1 "*>" writes UTF-16,
+    # which breaks grep and garbles accents. PYTHONUTF8 makes Python emit UTF-8
+    # when its output is a file instead of a console.
+    Start-Process cmd -WindowStyle Hidden -WorkingDirectory $PSScriptRoot -ArgumentList "/c", "set PYTHONUTF8=1&& .venv\Scripts\python.exe -m uvicorn src.api:app --host 0.0.0.0 --port 8000 --reload > logs\backend.log 2>&1"
 
     Start-Sleep -Seconds 3
 
     Write-Host "[+] Starting Next.js Dashboard on http://localhost:3000..." -ForegroundColor Green
     Write-Host "    Logs: logs\frontend.log" -ForegroundColor DarkGray
-    Start-Process powershell -WindowStyle Hidden -ArgumentList "-Command", "cd '$PSScriptRoot\dashboard'; npm run dev *> '$frontendLog'"
+    Start-Process cmd -WindowStyle Hidden -WorkingDirectory "$PSScriptRoot\dashboard" -ArgumentList "/c", "npm run dev > ..\logs\frontend.log 2>&1"
 }
 
 Write-Host ""

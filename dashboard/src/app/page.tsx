@@ -260,7 +260,7 @@ export default function Dashboard() {
 
         {/* Graph Visualization */}
         <ErrorBoundary fallbackTitle="Graph visualization failed to load">
-          <div className="flex-1 relative grid-bg">
+          <div className="flex-1 min-h-0 relative grid-bg">
             <GraphVisualization
               searchQuery={searchQuery}
               onNodeSelect={handleNodeSelect}

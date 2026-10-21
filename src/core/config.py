@@ -28,6 +28,9 @@ class Config:
     # Fireworks, DeepInfra, local vLLM...). Leave empty to use the default
     # OpenAI API. Lets the 'openai' provider drive hosted open-weight models.
     openai_base_url: str = os.getenv("OPENAI_BASE_URL", "")
+    # Max output tokens per LLM call (Claude + OpenAI/OpenAI-compatible).
+    # Raise it for reasoning models, whose thinking tokens count toward the limit.
+    llm_max_tokens: int = int(os.getenv("LLM_MAX_TOKENS", "4096"))
 
     # Storage settings
     results_dir: str = os.getenv("RESULTS_DIR", "results")

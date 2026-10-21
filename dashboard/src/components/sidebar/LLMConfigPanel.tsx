@@ -10,6 +10,8 @@ export interface LLMConfig {
   openai_api_key: string;
   openai_model: string;
   has_openai_key: boolean;
+  openai_base_url: string;
+  llm_max_tokens: number | null;
   ollama_base_url: string;
   ollama_model: string;
 }
@@ -24,6 +26,8 @@ export const DEFAULT_LLM_CONFIG: LLMConfig = {
   openai_api_key: '',
   openai_model: 'gpt-4o',
   has_openai_key: false,
+  openai_base_url: '',
+  llm_max_tokens: 4096,
   ollama_base_url: 'http://localhost:11434',
   ollama_model: 'llama3',
 };
@@ -37,6 +41,7 @@ export function LLMConfigPanel({ config, onChange }: LLMConfigPanelProps) {
   const inputClass =
     'w-full bg-spear-bg-dark border border-spear-border rounded p-2 text-sm text-spear-text outline-none focus:border-spear-neon-cyan';
   const set = (patch: Partial<LLMConfig>) => onChange({ ...config, ...patch });
+  const showMaxTokens = config.llm_provider === 'claude' || config.llm_provider === 'openai';
 
   return (
     <div className="space-y-4">
@@ -109,10 +114,42 @@ export function LLMConfigPanel({ config, onChange }: LLMConfigPanelProps) {
               type="text"
               value={config.openai_model}
               onChange={e => set({ openai_model: e.target.value })}
+              placeholder="gpt-4o / deepseek/deepseek-v4.1-flash"
               className={inputClass}
             />
           </div>
+          <div>
+            <label className="text-xs text-spear-text-muted uppercase font-bold block mb-2">Base URL (optional)</label>
+            <input
+              type="text"
+              value={config.openai_base_url}
+              onChange={e => set({ openai_base_url: e.target.value })}
+              placeholder="https://openrouter.ai/api/v1"
+              className={inputClass}
+            />
+            <p className="text-xs text-spear-text-muted mt-1">
+              Leave empty for OpenAI. Set it for OpenAI-compatible providers (OpenRouter, Together, Groq...).
+            </p>
+          </div>
         </>
+      )}
+
+      {showMaxTokens && (
+        <div>
+          <label className="text-xs text-spear-text-muted uppercase font-bold block mb-2">Max Output Tokens</label>
+          <input
+            type="number"
+            min={256}
+            max={200000}
+            step={256}
+            value={config.llm_max_tokens ?? ''}
+            onChange={e => set({ llm_max_tokens: e.target.value ? Number(e.target.value) : null })}
+            className={inputClass}
+          />
+          <p className="text-xs text-spear-text-muted mt-1">
+            Raise it for reasoning models: thinking tokens count toward this limit.
+          </p>
+        </div>
       )}
 
       {config.llm_provider === 'ollama' && (

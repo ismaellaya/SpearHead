@@ -1,6 +1,6 @@
 from .base_agent import BaseAgent
 from ..core.llm_provider import LLMProvider
-from ..core.graph_db import GraphDB
+from ..core.graph_db import GraphDB, source_context_for
 from ..core.config import config
 from ..core.use_case import get_prompt_context
 from ..core.logger import get_logger
@@ -114,10 +114,11 @@ class AttackAgent(BaseAgent):
         query = """
         MATCH (p:Person {name: $name})-[r]-(neighbor)
         WHERE coalesce(neighbor.annotation_status, '') <> 'false_positive'
+        OPTIONAL MATCH (neighbor)-[:ON_PLATFORM]->(platform)
         RETURN neighbor.name as name, labels(neighbor) as types, type(r) as rel_type,
                coalesce(neighbor.annotation_status, '') as annotation,
-               coalesce(neighbor.source_context, '') as source_ctx,
-               properties(neighbor) as all_props
+               properties(neighbor) as all_props,
+               head(collect(platform.name)) as platform
         LIMIT 25
         """
         try:
@@ -130,7 +131,8 @@ class AttackAgent(BaseAgent):
                 rel = row.get('rel_type', '')
                 name = row.get('name', '')
                 annotation = row.get('annotation', '')
-                source_ctx = (row.get('source_ctx') or '').strip()
+                all_props = row.get('all_props') or {}
+                source_ctx = source_context_for(all_props, target_name)
                 prefix = "[CONFIRMED] " if annotation == "confirmed" else ""
                 ctx_note = f" [{source_ctx[:80]}]" if source_ctx else ""
                 # Re-label Person nodes connected only via RELATED_TO so the LLM never
@@ -141,7 +143,6 @@ class AttackAgent(BaseAgent):
                     display_rel = rel
                 # Include custom properties added via Edit Node so the LLM understands
                 # the real nature of each neighbor (e.g. "blog" vs "employer").
-                all_props = row.get('all_props') or {}
                 custom_node_props = {
                     k: v for k, v in all_props.items()
                     if k not in _INTERNAL_PROPS
@@ -149,7 +150,9 @@ class AttackAgent(BaseAgent):
                     and v not in (None, '', [])
                 }
                 custom_note = (" | " + ", ".join(f"{k}: {v}" for k, v in custom_node_props.items())) if custom_node_props else ""
-                context_lines.append(f"{prefix}{node_type}: {name} ({display_rel}){ctx_note}{custom_note}")
+                platform = row.get('platform')
+                on_note = f" on {platform}" if platform else ""
+                context_lines.append(f"{prefix}{node_type}: {name}{on_note} ({display_rel}){ctx_note}{custom_note}")
             log.info("Graph RAG: %d context nodes retrieved for '%s'", len(context_lines), target_name)
             return "\n".join(context_lines)
         except GraphDBQueryError as e:

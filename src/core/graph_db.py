@@ -21,6 +21,8 @@ ALLOWED_RELATIONSHIP_TYPES = frozenset({
     "STUDIES_AT", "MEMBER_OF", "KNOWS",
     "USES", "PARTICIPATED_IN", "CREATED", "FOUNDED",
     "WORKED_AT", "ASSOCIATED_WITH", "LINKED_TO", "CERTIFIED_IN",
+    # Account modelling: Person-[HAS_USERNAME]->Username-[ON_PLATFORM]->Website
+    "ON_PLATFORM",
     # Domain infrastructure (WHOIS / DNS / Certificate Transparency)
     "HOSTED_BY", "REGISTERED_BY", "USES_SERVICE", "ISSUED_BY",
 })
@@ -56,6 +58,27 @@ def _validate_rel_type(rel_type: str) -> str:
 def _validate_property_key(key: str) -> bool:
     """Check that a property key is a safe identifier."""
     return bool(_SAFE_IDENTIFIER_RE.match(key))
+
+
+def source_context_for(props: dict, owner_name: str = "") -> str:
+    """Where an entity was found, from its node properties.
+
+    The Profiler stores provenance in `sources` — a JSON string keyed by the
+    owner (target) name, since one entity can be linked from several targets.
+    Prefers the entry for `owner_name`, then any entry; a plain
+    `source_context` property (manual edits) wins if present.
+    """
+    explicit = props.get("source_context")
+    if isinstance(explicit, str) and explicit.strip():
+        return explicit.strip()
+    try:
+        sources = json.loads(props.get("sources") or "{}")
+    except (TypeError, ValueError):
+        return ""
+    if not isinstance(sources, dict) or not sources:
+        return ""
+    value = sources.get(owner_name) or next(iter(sources.values()), "")
+    return value.strip() if isinstance(value, str) else ""
 
 
 class GraphDB:
