@@ -213,6 +213,20 @@ except ImportError:
 # Global State Management
 # ============================================================================
 
+def _empty_token_usage(provider: str = "") -> dict:
+    """Per-run token/cost accumulator streamed to the dashboard.
+
+    total.cost_usd sums the per-phase costs; cost_known turns False as soon as
+    one phase used a model whose price could not be resolved.
+    """
+    return {
+        "phases": {},
+        "total": {"prompt": 0, "completion": 0, "total": 0, "cost_usd": 0.0},
+        "cost_known": True,
+        "provider": provider,
+    }
+
+
 class PipelineState:
     """Manages the global state of pipeline execution."""
     def __init__(self):
@@ -231,11 +245,7 @@ class PipelineState:
         # Batch processing state
         self.batch_info: dict = {}
         # Token usage tracking: keyed by phase number
-        self.token_usage: dict = {
-            "phases": {},
-            "total": {"prompt": 0, "completion": 0, "total": 0},
-            "provider": ""
-        }
+        self.token_usage: dict = _empty_token_usage()
 
     def reset(self):
         with self._lock:
@@ -248,11 +258,7 @@ class PipelineState:
             self.report_filename = None
             self.error = None
             self.batch_info = {}
-            self.token_usage = {
-                "phases": {},
-                "total": {"prompt": 0, "completion": 0, "total": 0},
-                "provider": config.llm_provider,
-            }
+            self.token_usage = _empty_token_usage(config.llm_provider)
 
     def get_snapshot(self) -> dict:
         """Return a consistent snapshot of the current state."""
@@ -285,7 +291,8 @@ class PipelineState:
             elif "Phase 5:" in message:
                 self.current_phase = 5
 
-            # Parse structured token usage lines: PHASE_TOKENS|phase|agent|prompt|completion|total
+            # Parse structured token usage lines: PHASE_TOKENS|phase|agent|prompt|completion|total[|cost]
+            # cost is a USD float, or "?" when the model's price is unknown.
             if "PHASE_TOKENS|" in message:
                 try:
                     token_part = message.split("PHASE_TOKENS|")[1]
@@ -298,15 +305,22 @@ class PipelineState:
                         prompt_t = int(parts[2])
                         completion_t = int(parts[3])
                         total_t = int(parts[4])
+                        raw_cost = parts[5].strip() if len(parts) > 5 else "?"
+                        cost = None if raw_cost == "?" else float(raw_cost)
                         self.token_usage["phases"][str(phase_id)] = {
                             "agent": agent_name,
                             "prompt": prompt_t,
                             "completion": completion_t,
                             "total": total_t,
+                            "cost_usd": cost,
                         }
                         self.token_usage["total"]["prompt"] += prompt_t
                         self.token_usage["total"]["completion"] += completion_t
                         self.token_usage["total"]["total"] += total_t
+                        if cost is None:
+                            self.token_usage["cost_known"] = False
+                        else:
+                            self.token_usage["total"]["cost_usd"] += cost
                         self.token_usage["provider"] = config.llm_provider
                 except (ValueError, IndexError) as e:
                     log.warning("Failed to parse PHASE_TOKENS: %s — %s", e, message)
@@ -639,11 +653,7 @@ def execute_pipeline(targets: List[str], clean_db: bool, extensions: Optional[Li
             "completed": [],
             "failed": [],
         }
-        pipeline_state.token_usage = {
-            "phases": {},
-            "total": {"prompt": 0, "completion": 0, "total": 0},
-            "provider": config.llm_provider,
-        }
+        pipeline_state.token_usage = _empty_token_usage(config.llm_provider)
 
     all_results = []
     last_report_filename = None
@@ -724,11 +734,7 @@ def execute_pipeline_resume(run_id: str, checkpoint: dict, detection_method: str
         pipeline_state.error = None
         pipeline_state.results = None
         pipeline_state.batch_info = {}
-        pipeline_state.token_usage = {
-            "phases": {},
-            "total": {"prompt": 0, "completion": 0, "total": 0},
-            "provider": config.llm_provider,
-        }
+        pipeline_state.token_usage = _empty_token_usage(config.llm_provider)
 
     try:
         pipeline_output = run_pipeline(

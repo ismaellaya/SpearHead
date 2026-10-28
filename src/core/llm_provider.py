@@ -8,121 +8,10 @@ from json_repair import repair_json
 from .config import config
 from .logger import get_logger
 from .exceptions import LLMConnectionError, LLMBlockedError, LLMQuotaError
+# Re-exported: callers historically imported compute_cost from this module.
+from .pricing import compute_cost  # noqa: F401
 
 log = get_logger("llm")
-
-# ── Pricing table — USD per 1 million tokens ────────────────────────────────
-# Format: model_id → (input_per_1m, output_per_1m)
-# Updated: 2026-03-17  sources: ai.google.dev/gemini-api/docs/pricing,
-#          platform.openai.com/docs/pricing, anthropic.com/pricing
-MODEL_PRICING: dict[str, tuple[float, float]] = {
-    # ── Google Gemini 3.x (Feb 2026) ──────────────────────────────────────
-    "gemini-3.1-pro-preview":    (2.00,  12.00),  # ≤200K ctx
-    "gemini-3-pro-preview":      (2.00,  12.00),  # ≤200K ctx
-    "gemini-3-flash-preview":    (0.10,   0.40),
-    "gemini-3.1-flash-preview":  (0.10,   0.40),
-    # ── Google Gemini 2.x ────────────────────────────────────────────────
-    "gemini-2.5-pro-preview":    (1.25,  10.00),  # ≤200K ctx
-    "gemini-2.5-flash-preview":  (0.30,   3.00),
-    "gemini-2.0-flash":          (0.10,   0.40),
-    "gemini-1.5-pro":            (2.50,   5.00),
-    "gemini-1.5-flash":          (0.075,  0.30),
-    # ── OpenAI ───────────────────────────────────────────────────────────
-    "gpt-4.1":                   (2.00,   8.00),
-    "gpt-4.1-mini":              (0.40,   1.60),
-    "gpt-4.1-nano":              (0.02,   0.15),
-    "gpt-4o":                    (2.50,  10.00),
-    "gpt-4o-mini":               (0.15,   0.60),
-    "o1":                        (15.00, 60.00),
-    "o1-mini":                   (3.00,  12.00),
-    "o3":                        (0.40,   1.60),
-    "o3-mini":                   (1.10,   4.40),
-    "o4-mini":                   (1.10,   4.40),
-    # ── Anthropic Claude ─────────────────────────────────────────────────
-    "claude-opus-4":             (5.00,  25.00),
-    "claude-sonnet-4-5":         (3.00,  15.00),
-    "claude-sonnet-4-6":         (3.00,  15.00),
-    "claude-haiku-4-5":          (1.00,   5.00),
-    "claude-3-5-sonnet":         (3.00,  15.00),
-    "claude-3-5-haiku":          (0.80,   4.00),
-    "claude-3-opus":             (15.00, 75.00),
-    # ── Ollama (local — always free) ─────────────────────────────────────
-    "ollama":                    (0.00,   0.00),
-}
-
-
-_OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models"
-_openrouter_pricing_cache: Optional[dict] = None
-_openrouter_pricing_lock = threading.Lock()
-
-
-def _openrouter_price(model: str) -> Optional[tuple]:
-    """(input_per_1m, output_per_1m) from OpenRouter's public model list.
-
-    OpenRouter IDs ("vendor/model") change too often for a static table. The
-    list is fetched once per process; on failure an empty cache is kept so we
-    never retry the network on every cost computation.
-    """
-    global _openrouter_pricing_cache
-    if "/" not in model:
-        return None
-    with _openrouter_pricing_lock:
-        if _openrouter_pricing_cache is None:
-            _openrouter_pricing_cache = {}
-            try:
-                resp = requests.get(_OPENROUTER_MODELS_URL, timeout=5)
-                resp.raise_for_status()
-                for entry in resp.json().get("data", []):
-                    pricing = entry.get("pricing") or {}
-                    try:
-                        _openrouter_pricing_cache[entry["id"]] = (
-                            float(pricing["prompt"]) * 1_000_000,
-                            float(pricing["completion"]) * 1_000_000,
-                        )
-                    except (KeyError, TypeError, ValueError):
-                        continue
-            except (requests.RequestException, ValueError) as e:
-                log.warning("Could not fetch OpenRouter pricing: %s", e)
-        return _openrouter_pricing_cache.get(model)
-
-
-def compute_cost(model: str, prompt_tokens: int, completion_tokens: int) -> dict:
-    """Return a cost breakdown dict for the given model and token counts.
-
-    Uses prefix matching so versioned model IDs like
-    'claude-sonnet-4-6-20260301' still resolve to the right price entry.
-    """
-    pricing = MODEL_PRICING.get(model)
-    if pricing is None:
-        # Prefix / substring match for versioned IDs (e.g. "gemini-2.5-pro-preview-0325")
-        for key in MODEL_PRICING:
-            if model.startswith(key) or key.startswith(model):
-                pricing = MODEL_PRICING[key]
-                break
-
-    if pricing is None:
-        pricing = _openrouter_price(model)
-
-    if pricing is None:
-        return {
-            "model": model,
-            "input_cost_usd": None,
-            "output_cost_usd": None,
-            "total_cost_usd": None,
-            "pricing_known": False,
-        }
-
-    input_price, output_price = pricing
-    input_cost  = (prompt_tokens     / 1_000_000) * input_price
-    output_cost = (completion_tokens / 1_000_000) * output_price
-    return {
-        "model": model,
-        "input_cost_usd":  round(input_cost,  6),
-        "output_cost_usd": round(output_cost, 6),
-        "total_cost_usd":  round(input_cost + output_cost, 6),
-        "pricing_known": True,
-    }
-
 
 def parse_llm_json(text: str, fallback: dict = None) -> dict:
     """Parse JSON from LLM output, using json-repair for malformed responses."""
@@ -184,7 +73,11 @@ class LLMProvider:
         self.usage = {
             "prompt_tokens": 0,
             "completion_tokens": 0,
-            "total_tokens": 0
+            "total_tokens": 0,
+            # Cost actually billed, when the provider reports it (OpenRouter).
+            "calls": 0,
+            "calls_with_cost": 0,
+            "reported_cost_usd": 0.0,
         }
 
     def get_usage(self):
@@ -204,18 +97,38 @@ class LLMProvider:
             return config.ollama_model
         return self.provider_name
 
-    def get_cost(self) -> dict:
-        """Calculate USD cost of all accumulated tokens based on the active model's pricing."""
-        with self._usage_lock:
-            prompt = self.usage["prompt_tokens"]
-            completion = self.usage["completion_tokens"]
-        return compute_cost(self.get_active_model(), prompt, completion)
+    def cost_since(self, snapshot: dict) -> Optional[float]:
+        """USD spent since a get_usage() snapshot; None if the model's price is unknown.
 
-    def _update_usage(self, prompt_tokens: int, completion_tokens: int):
+        Uses the provider-reported (billed) cost when every call in the window
+        reported one; otherwise prices the token delta with the live catalogs.
+        """
+        cur = self.get_usage()
+        calls = cur["calls"] - snapshot.get("calls", 0)
+        if calls == 0:
+            return 0.0
+        if cur["calls_with_cost"] - snapshot.get("calls_with_cost", 0) == calls:
+            return round(cur["reported_cost_usd"] - snapshot.get("reported_cost_usd", 0.0), 6)
+        return compute_cost(
+            self.get_active_model(),
+            cur["prompt_tokens"] - snapshot.get("prompt_tokens", 0),
+            cur["completion_tokens"] - snapshot.get("completion_tokens", 0),
+            self.provider_name,
+        )["total_cost_usd"]
+
+    def get_cost(self) -> Optional[float]:
+        """USD cost of everything this provider instance has generated."""
+        return self.cost_since({})
+
+    def _update_usage(self, prompt_tokens: int, completion_tokens: int, cost_usd: Optional[float] = None):
         with self._usage_lock:
             self.usage["prompt_tokens"] += prompt_tokens
             self.usage["completion_tokens"] += completion_tokens
             self.usage["total_tokens"] += (prompt_tokens + completion_tokens)
+            self.usage["calls"] += 1
+            if cost_usd is not None:
+                self.usage["calls_with_cost"] += 1
+                self.usage["reported_cost_usd"] += cost_usd
 
     def generate(self, prompt: str, system_prompt: str = None, temperature: float = None, **kwargs) -> str:
         """Generate a completion with optional per-call temperature override.
@@ -395,9 +308,12 @@ class LLMProvider:
         client = _openai_client()
         for max_tokens, is_last in _truncation_budgets():
             create_kwargs = _openai_kwargs(prompt, system_prompt, temperature, json_mode, max_tokens)
-            stream = client.chat.completions.create(**create_kwargs, stream=True)
+            stream = client.chat.completions.create(
+                **create_kwargs, stream=True, stream_options={"include_usage": True}
+            )
             chunks = []
             prompt_tokens = completion_tokens = 0
+            cost_usd = None
             finish_reason = None
             for chunk in stream:
                 delta = chunk.choices[0].delta.content if chunk.choices else None
@@ -407,10 +323,11 @@ class LLMProvider:
                     chunks.append(delta)
                 if chunk.choices and chunk.choices[0].finish_reason:
                     finish_reason = chunk.choices[0].finish_reason
-                if hasattr(chunk, "usage") and chunk.usage:
+                if getattr(chunk, "usage", None):
                     prompt_tokens = chunk.usage.prompt_tokens
                     completion_tokens = chunk.usage.completion_tokens
-            self._update_usage(prompt_tokens, completion_tokens)
+                    cost_usd = _reported_cost(chunk.usage)
+            self._update_usage(prompt_tokens, completion_tokens, cost_usd)
             text = "".join(chunks)
             if not _retry_after_truncation(text, finish_reason, max_tokens, is_last):
                 return text
@@ -554,7 +471,10 @@ class LLMProvider:
             for max_tokens, is_last in _truncation_budgets():
                 create_kwargs = _openai_kwargs(prompt, system_prompt, temperature, json_mode, max_tokens)
                 response = client.chat.completions.create(**create_kwargs)
-                self._update_usage(response.usage.prompt_tokens, response.usage.completion_tokens)
+                self._update_usage(
+                    response.usage.prompt_tokens, response.usage.completion_tokens,
+                    _reported_cost(response.usage),
+                )
                 text = response.choices[0].message.content or ""
                 if not _retry_after_truncation(text, response.choices[0].finish_reason, max_tokens, is_last):
                     return text
@@ -590,7 +510,19 @@ def _openai_kwargs(prompt: str, system_prompt: str, temperature: float, json_mod
     }
     if json_mode:
         create_kwargs["response_format"] = {"type": "json_object"}
+    if "openrouter.ai" in (config.openai_base_url or ""):
+        # Ask OpenRouter to include the billed cost in `usage` (see _reported_cost).
+        create_kwargs["extra_body"] = {"usage": {"include": True}}
     return create_kwargs
+
+
+def _reported_cost(usage) -> Optional[float]:
+    """Billed USD cost from an OpenAI-compatible `usage` object, if the provider sends it."""
+    cost = getattr(usage, "cost", None)
+    try:
+        return float(cost) if cost is not None else None
+    except (TypeError, ValueError):
+        return None
 
 
 # Upper bound for the automatic retry after an empty, truncated response.

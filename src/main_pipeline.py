@@ -59,13 +59,22 @@ def load_checkpoint(run_id: str) -> Optional[dict]:
 # ============================================================================
 
 def _token_delta(llm, prev: dict) -> dict:
-    """Return accumulated token delta since a previous get_usage() snapshot."""
+    """Return accumulated token delta (and its USD cost) since a get_usage() snapshot."""
     cur = llm.get_usage()
     return {
         "prompt": cur["prompt_tokens"] - prev["prompt_tokens"],
         "completion": cur["completion_tokens"] - prev["completion_tokens"],
         "total": cur["total_tokens"] - prev["total_tokens"],
+        "cost_usd": llm.cost_since(prev),
     }
+
+
+def _log_phase_tokens(phase: int, agent: str, delta: dict) -> None:
+    """Structured line parsed by PipelineState.ingest_log(); cost is "?" when unknown."""
+    cost = delta["cost_usd"]
+    log.info("PHASE_TOKENS|%d|%s|%d|%d|%d|%s", phase, agent,
+             delta["prompt"], delta["completion"], delta["total"],
+             "?" if cost is None else f"{cost:.6f}")
 
 def run_pipeline(
     targets,
@@ -169,7 +178,7 @@ def run_pipeline(
         scout_data = scout.run(targets, deep_search=(mode in ("deep_search", "deep_full")), org_context=org_context)
         _d = _token_delta(llm, _snap)
         phase_tokens[1] = {"agent": "Scout", **_d}
-        log.info("PHASE_TOKENS|1|Scout|%d|%d|%d", _d["prompt"], _d["completion"], _d["total"])
+        _log_phase_tokens(1, "Scout", _d)
 
         with open("scout_results.json", "w", encoding="utf-8") as f:
             json.dump(scout_data, f, indent=4, ensure_ascii=False)
@@ -191,7 +200,7 @@ def run_pipeline(
         profiles = profiler.run(scout_data, extensions=extensions, org_context=org_context)
         _d = _token_delta(llm, _snap)
         phase_tokens[2] = {"agent": "Profiler", **_d}
-        log.info("PHASE_TOKENS|2|Profiler|%d|%d|%d", _d["prompt"], _d["completion"], _d["total"])
+        _log_phase_tokens(2, "Profiler", _d)
 
         completed.add(2)
         _save_checkpoint(run_id, {
@@ -227,7 +236,7 @@ def run_pipeline(
         attacks = attacker.run(profiles, scout_data, variations_count=variations_count)
         _d = _token_delta(llm, _snap)
         phase_tokens[3] = {"agent": "Attack", **_d}
-        log.info("PHASE_TOKENS|3|Attack|%d|%d|%d", _d["prompt"], _d["completion"], _d["total"])
+        _log_phase_tokens(3, "Attack", _d)
 
         completed.add(3)
         _save_checkpoint(run_id, {
@@ -251,7 +260,7 @@ def run_pipeline(
         final_results = reviewer.run(attacks)
         _d = _token_delta(llm, _snap)
         phase_tokens[4] = {"agent": "Reviewer", **_d}
-        log.info("PHASE_TOKENS|4|Reviewer|%d|%d|%d", _d["prompt"], _d["completion"], _d["total"])
+        _log_phase_tokens(4, "Reviewer", _d)
 
         completed.add(4)
         _save_checkpoint(run_id, {
@@ -277,8 +286,10 @@ def run_pipeline(
 
     # Token Usage Report
     total_usage = llm.get_usage()
-    log.info("Token Usage — TOTAL: %d (P: %d, C: %d)",
-             total_usage['total_tokens'], total_usage['prompt_tokens'], total_usage['completion_tokens'])
+    total_cost = llm.get_cost()
+    log.info("Token Usage — TOTAL: %d (P: %d, C: %d) — cost: %s",
+             total_usage['total_tokens'], total_usage['prompt_tokens'], total_usage['completion_tokens'],
+             "unknown" if total_cost is None else f"${total_cost:.4f}")
 
     # Save final results to disk
     if not os.path.exists(config.results_dir):
@@ -301,6 +312,7 @@ def run_pipeline(
                 "prompt": total_usage["prompt_tokens"],
                 "completion": total_usage["completion_tokens"],
                 "total": total_usage["total_tokens"],
+                "cost_usd": total_cost,
             },
             "model": llm.get_active_model(),
             "provider": llm.provider_name,
