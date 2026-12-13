@@ -9,26 +9,22 @@ interface PhaseTokens {
   prompt: number;
   completion: number;
   total: number;
+  /** USD; null when the model's price is unknown. Older runs omit it. */
+  cost_usd?: number | null;
 }
 
-interface TokenUsage {
+/** Mirrors api.py `_empty_token_usage()`; cost is priced by the backend. */
+export interface TokenUsage {
   phases: Record<string, PhaseTokens>;
-  total: { prompt: number; completion: number; total: number };
+  total: { prompt: number; completion: number; total: number; cost_usd?: number };
+  /** False once any phase used a model with no known price. */
+  cost_known?: boolean;
   provider: string;
 }
 
 interface TokenUsageWidgetProps {
   tokenUsage: TokenUsage | null;
 }
-
-/* ── Pricing (per 1 M tokens, USD) ── */
-const COST_PER_M: Record<string, { prompt: number; completion: number }> = {
-  gemini: { prompt: 1.25, completion: 5.00 },
-  claude: { prompt: 3.00, completion: 15.00 },
-  openai: { prompt: 2.50, completion: 10.00 },
-  ollama: { prompt: 0, completion: 0 },
-  local:  { prompt: 0, completion: 0 },
-};
 
 const PHASE_COLORS: Record<string, string> = {
   Scout:    '#33ffff',
@@ -38,6 +34,10 @@ const PHASE_COLORS: Record<string, string> = {
 };
 
 /* ── Formatters ── */
+function fmtCost(usd: number): string {
+  return `~$${usd < 0.01 ? usd.toFixed(4) : usd.toFixed(2)}`;
+}
+
 function fmt(n: number): string {
   if (n === 0) return '0';
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
@@ -51,11 +51,9 @@ export default function TokenUsageWidget({ tokenUsage }: TokenUsageWidgetProps) 
   if (!tokenUsage || tokenUsage.total.total === 0) return null;
 
   const { phases, total, provider } = tokenUsage;
-  const pricing = COST_PER_M[provider] ?? COST_PER_M.ollama;
-  const cost =
-    (total.prompt / 1e6) * pricing.prompt +
-    (total.completion / 1e6) * pricing.completion;
   const isLocal = provider === 'ollama' || provider === 'local';
+  // Unknown when the backend could not price some phase (or an older run sent no cost).
+  const cost = tokenUsage.cost_known === false ? null : total.cost_usd ?? null;
   const maxPhase = Math.max(...Object.values(phases).map((p) => p.total), 1);
 
   const entries = Object.entries(phases);
@@ -81,10 +79,9 @@ export default function TokenUsageWidget({ tokenUsage }: TokenUsageWidgetProps) 
             className={`text-sm font-mono font-semibold tabular-nums leading-none ${
               isLocal ? 'text-spear-neon-green' : 'text-spear-neon-orange'
             }`}
+            title={!isLocal && cost === null ? 'Price unknown for this model' : undefined}
           >
-            {isLocal
-              ? 'Free'
-              : `~$${cost < 0.01 ? cost.toFixed(4) : cost.toFixed(2)}`}
+            {isLocal ? 'Free' : cost === null ? '$ —' : fmtCost(cost)}
           </span>
           <span className="text-[7px] px-1.5 py-[2px] rounded-full bg-white/[0.04] text-spear-text-muted/40 uppercase tracking-[0.15em] font-semibold select-none border border-white/[0.04]">
             {provider}

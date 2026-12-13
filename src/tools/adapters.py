@@ -124,6 +124,8 @@ class ApifyAdapter(BaseOSINTTool):
     description = "Apify social media scraping"
     target_types = [TargetType.ANY]
     requires_config = ["apify_api_token"]
+    # Apify actors start a cloud container per run; they need longer than plain APIs.
+    timeout_s = 90
 
     def is_available(self, config) -> bool:
         return bool(config.apify_api_token) and config.apify_enabled

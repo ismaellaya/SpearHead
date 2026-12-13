@@ -1,5 +1,10 @@
 # -*- coding: utf-8 -*-
 import re
+from concurrent.futures import ThreadPoolExecutor
+
+# Apify aborts the actor run server-side after this long, so an overrunning
+# scrape stops consuming credit. Kept below the Scout's 90 s budget for Apify.
+ACTOR_TIMEOUT_SECS = 75
 
 
 class ApifySearch:
@@ -27,14 +32,18 @@ class ApifySearch:
         client   = ApifyClient(api_token)
         username = self._extract_username(target)
         name     = target.strip()
-        results  = []
-
+        jobs = []
         if username:
-            results.extend(self._search_instagram(client, username))
-            results.extend(self._search_tiktok_profile(client, username))
-
+            jobs.append((self._search_instagram, username))
+            jobs.append((self._search_tiktok_profile, username))
         # TikTok keyword search (works with full name or any query string)
-        results.extend(self._search_tiktok_query(client, name))
+        jobs.append((self._search_tiktok_query, name))
+
+        # Each actor run takes tens of seconds; run them together so the pass
+        # costs as long as the slowest one, not the sum.
+        with ThreadPoolExecutor(max_workers=len(jobs), thread_name_prefix="apify") as pool:
+            futures = [pool.submit(fn, client, arg) for fn, arg in jobs]
+        results = [item for future in futures for item in future.result()]
 
         print(f"   [Apify] {len(results)} social results for '{target}'")
         return results
@@ -70,7 +79,11 @@ class ApifySearch:
     def _run_actor(self, client: object, actor_id: str, run_input: dict) -> list:
         """Run an Apify Actor synchronously and return dataset items (fail-silent)."""
         try:
-            run = client.actor(actor_id).call(run_input=run_input)
+            run = client.actor(actor_id).call(
+                run_input=run_input,
+                timeout_secs=ACTOR_TIMEOUT_SECS,
+                wait_secs=ACTOR_TIMEOUT_SECS + 5,
+            )
             if not run:
                 return []
             return list(client.dataset(run["defaultDatasetId"]).iterate_items())

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 from .base_agent import BaseAgent
 from ..tools.registry import ToolRegistry
-from ..tools.base_tool import TargetType, RunContext
+from ..tools.base_tool import BaseOSINTTool, TargetType, RunContext
 from ..tools.source_filters import clean_person_sources, normalize_link
 from ..core.llm_provider import LLMProvider
 from ..core.graph_db import GraphDB
@@ -9,6 +9,7 @@ from ..core.config import config
 from ..core.logger import get_logger
 from ..core.exceptions import GraphDBConnectionError, LLMError
 from concurrent.futures import ThreadPoolExecutor
+import time
 import yaml
 import os
 import json
@@ -221,11 +222,13 @@ class ScoutAgent(BaseAgent):
             # org_infra_keys: those results go to org_domain_results, not combined_results
             tasks: list = []
             org_infra_keys: set = set()
+            pass_timeouts: dict = {}   # key -> seconds; missing keys use the default tool budget
 
             # Passes 1-9: all main tools via plugin registry
             log.info("Launching OSINT tools via registry (target_type=%s, deep=%s)...", target_type, deep_search)
             for tool in ToolRegistry.get_tools(target_type, config):
                 tasks.append((tool.name, tool.run, (clean_target, ctx), {}))
+                pass_timeouts[tool.name] = tool.timeout_s
 
             # Pass 1b: Org-scoped Google searches (different query per domain)
             if org_context and org_context.get("known_domains"):
@@ -269,24 +272,35 @@ class ScoutAgent(BaseAgent):
             # ── Execute all passes in parallel ────────────────────────────────
             org_domain_results = []
             log.info("Launching %d OSINT passes in parallel...", len(tasks))
-            with ThreadPoolExecutor(max_workers=8, thread_name_prefix="osint") as executor:
-                future_to_key = {
-                    executor.submit(fn, *args, **kwargs): key
-                    for key, fn, args, kwargs in tasks
-                }
+            executor = ThreadPoolExecutor(max_workers=8, thread_name_prefix="osint")
+            started = time.monotonic()
+            future_to_key = {
+                executor.submit(fn, *args, **kwargs): key
+                for key, fn, args, kwargs in tasks
+            }
+            try:
                 for future, key in future_to_key.items():
+                    # Budgets count from launch, not from when this pass's turn comes.
+                    limit = pass_timeouts.get(key, BaseOSINTTool.timeout_s)
+                    remaining = max(0.0, limit - (time.monotonic() - started))
                     try:
-                        items = future.result(timeout=45) or []
+                        items = future.result(timeout=remaining) or []
                         if items:
                             log.info("Pass '%s': %d result(s)", key, len(items))
                     except Exception as exc:
-                        log.warning("OSINT pass '%s' failed or timed out: %s", key, exc)
+                        if not future.done():
+                            log.warning("OSINT pass '%s' timed out (>%ds) — skipped", key, limit)
+                        else:
+                            log.warning("OSINT pass '%s' failed: %s: %s", key, type(exc).__name__, exc)
                         items = []
 
                     if key in org_infra_keys:
                         org_domain_results.extend(items)
                     else:
                         combined_results.extend(items)
+            finally:
+                # Do not block on passes that overran; their results are discarded.
+                executor.shutdown(wait=False, cancel_futures=True)
 
             # Normalize links (tracking/session params) and, for person targets,
             # drop results that do not actually name the person.

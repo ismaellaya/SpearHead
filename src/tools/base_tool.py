@@ -25,6 +25,8 @@ class BaseOSINTTool(ABC):
     target_types: list = []
     requires_config: list = []
     enabled_by_default: bool = True
+    # Seconds the Scout waits for this tool (counted from launch) before skipping it.
+    timeout_s: int = 45
 
     def is_available(self, config) -> bool:
         return all(bool(getattr(config, k, "")) for k in self.requires_config)

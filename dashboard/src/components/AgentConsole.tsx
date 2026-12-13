@@ -14,7 +14,7 @@ import {
   Search,
   X as XIcon,
 } from 'lucide-react';
-import TokenUsageWidget from './TokenUsageWidget';
+import TokenUsageWidget, { type TokenUsage } from './TokenUsageWidget';
 import { API_URL, apiFetch } from '@/lib/config';
 import { useWebSocket, useWSMessage } from '@/lib/WebSocketProvider';
 import { useResizableHeight } from '@/lib/useResizableHeight';
@@ -25,11 +25,6 @@ interface LogEntry {
   type: 'info' | 'success' | 'error' | 'warning' | 'phase';
 }
 
-interface TokenUsage {
-  phases: Record<string, { agent: string; prompt: number; completion: number; total: number }>;
-  total: { prompt: number; completion: number; total: number };
-  provider: string;
-}
 
 interface AgentConsoleProps {
   isMinimized?: boolean;
