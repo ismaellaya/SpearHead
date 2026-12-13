@@ -26,15 +26,7 @@ class GoogleSearch:
     def search(self, query, max_results=20):
         print(f"   [>] Ejecutando OSINT para: '{query}'")
         
-        # 1. Preparación de la Query
-        # Si es un nombre compuesto, forzamos comillas para evitar ruido
-        # Ejemplo: Ismael Laya -> "Ismael Laya"
-        if " " in query and '"' not in query and "site:" not in query:
-            final_query = f'"{query}"'
-        else:
-            final_query = query
-
-        results = []
+        final_query = self.prepare_query(query)
         try:
             with DDGS() as ddgs:
                 # Always search more to allow better filtering/deduplication
@@ -43,23 +35,7 @@ class GoogleSearch:
                 # same rich snippets (job title, location, About…) that the browser shows.
                 # The default 'api' backend returns degraded/generic snippets.
                 ddgs_gen = ddgs.text(final_query, max_results=search_limit, backend='html')
-
-                if ddgs_gen:
-                    for r in ddgs_gen:
-                        # 2. Filtro Técnico (Eliminar basura)
-                        if self._is_clean(r, query):
-                            # 3. Clasificación (Para ayudar al LLM después)
-                            category = self._classify_source(r.get("href"), r.get("title"))
-                            
-                            results.append({
-                                "title": r.get("title"),
-                                "link": r.get("href"),
-                                "snippet": r.get("body"),
-                                "category": category
-                            })
-
-            # Devolvemos los resultados limpios (hasta el máximo pedido)
-            unique_results = self._deduplicate(results)
+                unique_results = self.format_results(ddgs_gen or [], query)
             
             if unique_results:
                 print(f"   [+] ¡Éxito! Recolectados {len(unique_results[:max_results])} activos de inteligencia.")
@@ -72,11 +48,36 @@ class GoogleSearch:
             print(f"   [!!!] Error de conexión: {e}")
             return []
 
+    @staticmethod
+    def prepare_query(query):
+        """Quote multi-word names to avoid noise: Ismael Laya -> "Ismael Laya"."""
+        if " " in query and '"' not in query and "site:" not in query:
+            return f'"{query}"'
+        return query
+
+    def format_results(self, raw_items, query):
+        """Filter, classify and dedupe raw results ({title, href, body} dicts).
+
+        Shared by every search backend (DuckDuckGo, Decodo) so all of them
+        apply the same garbage/noise/identity filters and categories.
+        """
+        results = []
+        for r in raw_items:
+            if not self._is_clean(r, query):
+                continue
+            results.append({
+                "title": r.get("title"),
+                "link": r.get("href"),
+                "snippet": r.get("body"),
+                "category": self._classify_source(r.get("href") or "", r.get("title") or ""),
+            })
+        return self._deduplicate(results)
+
     def _is_clean(self, result, original_query):
         """Devuelve False si es una página de login, ruido semántico o no es relevante."""
-        href = result.get("href", "").lower()
-        title = result.get("title", "") or ""
-        body = result.get("body", "").lower()
+        href = (result.get("href") or "").lower()
+        title = result.get("title") or ""
+        body = (result.get("body") or "").lower()
         full_text = (title.lower() + " " + body)
 
         # A0. Filtro de resultados agregados (DuckDuckGo AI instant answers)

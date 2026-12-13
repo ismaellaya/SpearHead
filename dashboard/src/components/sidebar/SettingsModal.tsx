@@ -5,7 +5,7 @@ import { Settings, X, Save, Trash2 } from 'lucide-react';
 import { sileo } from 'sileo';
 import { API_URL, apiFetch } from '../../lib/config';
 import { LLMConfigPanel, LLMConfig, DEFAULT_LLM_CONFIG } from './LLMConfigPanel';
-import { OSINTToolsPanel, ToolsStatus } from './OSINTToolsPanel';
+import { OSINTToolsPanel, ToolsStatus, ToggleableToolId } from './OSINTToolsPanel';
 
 interface SettingsModalProps {
   open: boolean;
@@ -15,11 +15,14 @@ interface SettingsModalProps {
 
 export function SettingsModal({ open, onClose, onClearDatabase }: SettingsModalProps) {
   const [config, setConfig] = useState<LLMConfig>(DEFAULT_LLM_CONFIG);
-  const [toolsStatus, setToolsStatus] = useState<ToolsStatus>({ github: false, hunter: false, apify: false, apify_enabled: true, hibp: false });
+  const [toolsStatus, setToolsStatus] = useState<ToolsStatus>({
+    github: false, hunter: false, apify: false, apify_enabled: true, hibp: false, decodo: false, decodo_enabled: true,
+  });
   const [githubToken, setGithubToken] = useState('');
   const [hunterKey, setHunterKey] = useState('');
   const [apifyToken, setApifyToken] = useState('');
   const [hibpKey, setHibpKey] = useState('');
+  const [decodoKey, setDecodoKey] = useState('');
   const [expandedTool, setExpandedTool] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
 
@@ -62,6 +65,7 @@ export function SettingsModal({ open, onClose, onClearDatabase }: SettingsModalP
     if (hunterKey) body.hunter_api_key = hunterKey;
     if (apifyToken) body.apify_api_token = apifyToken;
     if (hibpKey) body.hibp_api_key = hibpKey;
+    if (decodoKey) body.decodo_api_key = decodoKey;
     if (Object.keys(body).length === 0) return;
 
     sileo.promise(
@@ -81,6 +85,7 @@ export function SettingsModal({ open, onClose, onClearDatabase }: SettingsModalP
           if (body.hunter_api_key) { updated.hunter = true; setHunterKey(''); }
           if (body.apify_api_token) { updated.apify = true; setApifyToken(''); }
           if (body.hibp_api_key) { updated.hibp = true; setHibpKey(''); }
+          if (body.decodo_api_key) { updated.decodo = true; setDecodoKey(''); }
           setToolsStatus(updated);
           setExpandedTool(null);
           return { title: 'API keys saved' };
@@ -90,13 +95,21 @@ export function SettingsModal({ open, onClose, onClearDatabase }: SettingsModalP
     );
   };
 
-  const handleApifyToggle = (enabled: boolean) => {
-    setToolsStatus(prev => ({ ...prev, apify_enabled: enabled }));
+  const handleToolToggle = (id: ToggleableToolId, enabled: boolean) => {
+    const field = `${id}_enabled` as const;
+    const previous = toolsStatus[field];
+    setToolsStatus(prev => ({ ...prev, [field]: enabled }));
     apiFetch(`${API_URL}/config/tools`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ apify_enabled: enabled }),
-    }).catch(() => {});
+      body: JSON.stringify({ [field]: enabled }),
+    })
+      .then(res => { if (!res.ok) throw new Error(`HTTP ${res.status}`); })
+      .catch(() => {
+        // Roll back the optimistic switch so the UI matches the backend.
+        setToolsStatus(prev => ({ ...prev, [field]: previous }));
+        sileo.error({ title: 'Failed to update tool', description: `Could not ${enabled ? 'enable' : 'disable'} ${id}` });
+      });
   };
 
   if (!open) return null;
@@ -126,10 +139,12 @@ export function SettingsModal({ open, onClose, onClearDatabase }: SettingsModalP
             onApifyTokenChange={setApifyToken}
             hibpKey={hibpKey}
             onHibpKeyChange={setHibpKey}
+            decodoKey={decodoKey}
+            onDecodoKeyChange={setDecodoKey}
             expandedTool={expandedTool}
             onExpandedToolChange={setExpandedTool}
             onSave={handleSaveTools}
-            onApifyToggle={handleApifyToggle}
+            onToolToggle={handleToolToggle}
           />
 
           <div className="pt-4 border-t border-spear-border">

@@ -500,9 +500,11 @@ class ToolConfigRequest(BaseModel):
     apify_api_token: Optional[str] = None
     apify_enabled: Optional[bool] = None
     hibp_api_key: Optional[str] = None
+    decodo_api_key: Optional[str] = None
+    decodo_enabled: Optional[bool] = None
 
 class ToolTestRequest(BaseModel):
-    tool: str      # "github" | "hunter" | "hibp"
+    tool: str      # "github" | "hunter" | "hibp" | "decodo"
     api_key: str
 
 class AnnotationRequest(BaseModel):
@@ -581,6 +583,8 @@ _ENV_ALLOWED_KEYS: frozenset = frozenset({
     "RESULTS_DIR", "GOOGLE_CSE_ID",
     "GITHUB_TOKEN", "HUNTER_API_KEY", "APIFY_API_TOKEN",
     "APIFY_ENABLED", "HIBP_API_KEY",
+    "DECODO_API_KEY", "DECODO_ENABLED", "DECODO_GEO",
+    "DECODO_ENRICH_TOP_N", "DECODO_ENRICH_MAX_CHARS",
     "USE_CASE", "CORS_ORIGINS", "DASHBOARD_API_KEY",
 })
 
@@ -1033,6 +1037,8 @@ async def get_tool_config():
         "apify":         bool(config.apify_api_token),
         "apify_enabled": config.apify_enabled,
         "hibp":          bool(config.hibp_api_key),
+        "decodo":         bool(config.decodo_api_key),
+        "decodo_enabled": config.decodo_enabled,
     }
 
 @app.post("/config/tools")
@@ -1059,11 +1065,32 @@ async def update_tool_config(request: ToolConfigRequest):
             config.hibp_api_key = request.hibp_api_key
             if request.hibp_api_key:
                 updates["HIBP_API_KEY"] = request.hibp_api_key
+        if request.decodo_api_key is not None:
+            config.decodo_api_key = request.decodo_api_key
+            if request.decodo_api_key:
+                updates["DECODO_API_KEY"] = request.decodo_api_key
+        if request.decodo_enabled is not None:
+            config.decodo_enabled = request.decodo_enabled
+            updates["DECODO_ENABLED"] = str(request.decodo_enabled).lower()
         if updates:
             update_env_file(updates)
         return {"status": "success", "message": "Tool configuration updated"}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to update tool config: {str(e)}")
+
+def _test_decodo_key(key: str) -> dict:
+    """Validate a Decodo key with one 1-result search (Decodo has no free key-check endpoint)."""
+    from .tools.decodo_client import DecodoAuthError, DecodoClient, DecodoError, DecodoRateLimitError
+    try:
+        DecodoClient(key, timeout=15).search("decodo", limit=1)
+        return {"valid": True, "message": "API key is valid (1 search request used)"}
+    except DecodoAuthError:
+        return {"valid": False, "message": "Invalid API key (401/403)"}
+    except DecodoRateLimitError:
+        return {"valid": True, "message": "Key valid (rate limited — try again shortly)"}
+    except DecodoError as e:
+        return {"valid": False, "message": f"Decodo error: {e}"}
+
 
 @app.post("/config/tools/test")
 async def test_tool_config(request: ToolTestRequest):
@@ -1123,8 +1150,11 @@ async def test_tool_config(request: ToolTestRequest):
             else:
                 return {"valid": False, "message": f"Unexpected response: {r.status_code}"}
 
+        elif tool == "decodo":
+            return _test_decodo_key(key)
+
         else:
-            raise HTTPException(status_code=400, detail=f"Unknown tool: {tool}. Must be 'github', 'hunter', or 'hibp'")
+            raise HTTPException(status_code=400, detail=f"Unknown tool: {tool}. Must be 'github', 'hunter', 'hibp' or 'decodo'")
 
     except requests.exceptions.Timeout:
         return {"valid": False, "message": "Request timed out — check network connectivity"}

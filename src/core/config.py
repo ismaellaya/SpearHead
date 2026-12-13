@@ -4,6 +4,15 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+
+def _env_int(name: str, default: int) -> int:
+    """Read an int env var; empty or malformed values fall back to *default* instead of crashing startup."""
+    try:
+        return int(os.getenv(name, "").strip() or default)
+    except ValueError:
+        return default
+
+
 @dataclass
 class Config:
     environment: str = os.getenv("ENVIRONMENT", "development")
@@ -42,6 +51,13 @@ class Config:
     apify_api_token: str = os.getenv("APIFY_API_TOKEN", "")
     apify_enabled: bool = os.getenv("APIFY_ENABLED", "true").lower() != "false"
     hibp_api_key: str = os.getenv("HIBP_API_KEY", "")
+    # Decodo Web Data API: real Google SERP (replaces DuckDuckGo when set) and
+    # full-page Markdown extracts of the top web results for the Profiler.
+    decodo_api_key: str = os.getenv("DECODO_API_KEY", "")
+    decodo_enabled: bool = os.getenv("DECODO_ENABLED", "true").lower() != "false"
+    decodo_geo: str = os.getenv("DECODO_GEO", "")              # e.g. "Spain"; empty = Decodo default (US)
+    decodo_enrich_top_n: int = _env_int("DECODO_ENRICH_TOP_N", 3)        # 0 disables page extracts
+    decodo_enrich_max_chars: int = _env_int("DECODO_ENRICH_MAX_CHARS", 2000)
 
     # Use case selected during first-run setup (academic, red_team, blue_team, awareness, threat_intel)
     use_case: str = os.getenv("USE_CASE", "")

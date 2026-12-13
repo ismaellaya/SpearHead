@@ -17,9 +17,14 @@ _GENERIC_EMAIL_DOMAINS: frozenset = frozenset({
 })
 
 
+def decodo_active(config) -> bool:
+    """True when Decodo is configured and not switched off from the dashboard."""
+    return bool(getattr(config, "decodo_api_key", "")) and getattr(config, "decodo_enabled", False)
+
+
 class GoogleAdapter(BaseOSINTTool):
     name = "google"
-    description = "DuckDuckGo/Google search"
+    description = "Web search (Google via Decodo, DuckDuckGo fallback)"
     target_types = [TargetType.ANY]
     requires_config = []
 
@@ -27,6 +32,14 @@ class GoogleAdapter(BaseOSINTTool):
         from .google_search import GoogleSearch
         query = ctx.search_query if ctx.search_query else target
         max_r = 40 if ctx.deep else 15
+        if decodo_active(ctx.config):
+            from .decodo_client import DecodoClient
+            from .decodo_search import DecodoSearch
+            client = DecodoClient(ctx.config.decodo_api_key)
+            results = DecodoSearch(client, geo=ctx.config.decodo_geo).search(query, max_results=max_r)
+            if results:
+                return results
+            # Decodo failed or every result was filtered out: free fallback.
         return GoogleSearch().search(query, max_results=max_r) or []
 
 

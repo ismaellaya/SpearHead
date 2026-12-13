@@ -3,6 +3,9 @@ from .base_agent import BaseAgent
 from ..tools.registry import ToolRegistry
 from ..tools.base_tool import BaseOSINTTool, TargetType, RunContext
 from ..tools.source_filters import clean_person_sources, normalize_link
+from ..tools.adapters import decodo_active
+from ..tools.decodo_client import DecodoClient
+from ..tools.page_enricher import fetch_page_extracts
 from ..core.llm_provider import LLMProvider
 from ..core.graph_db import GraphDB
 from ..core.config import config
@@ -127,6 +130,19 @@ class ScoutAgent(BaseAgent):
             filtered.append(s)
             seen_links.add(link)
         return filtered[:50]
+
+    @staticmethod
+    def _fetch_page_extracts(sources: list) -> list:
+        """Fetch full-page Markdown for the top web results when Decodo is active."""
+        if not decodo_active(config) or config.decodo_enrich_top_n <= 0:
+            return []
+        log.info("Fetching page extracts for top %d web result(s) via Decodo...", config.decodo_enrich_top_n)
+        return fetch_page_extracts(
+            sources,
+            DecodoClient(config.decodo_api_key),
+            top_n=config.decodo_enrich_top_n,
+            max_chars=config.decodo_enrich_max_chars,
+        )
 
     @staticmethod
     def _is_domain(s: str) -> bool:
@@ -319,6 +335,9 @@ class ScoutAgent(BaseAgent):
             unique_results = self._deduplicate_sources(combined_results)
             log.info("Sources after deduplication: %d (raw: %d)", len(unique_results), len(combined_results))
 
+            # Full text of the top public pages (needs the cleaned search results first).
+            page_extracts = self._fetch_page_extracts(unique_results)
+
             raw_data = {
                 "target": clean_target,
                 "target_context": target_context,
@@ -326,6 +345,8 @@ class ScoutAgent(BaseAgent):
                 # Infrastructure data for org-owned domains. Kept separate so the
                 # profiler does NOT link registrars/nameservers/CAs to the person.
                 "org_domain_sources": org_domain_results,
+                # Markdown extracts of the top web results (Decodo); [] when disabled.
+                "page_extracts": page_extracts,
                 "memory_context": db_context,
                 "org_context": org_context,
             }
@@ -353,7 +374,9 @@ class ScoutAgent(BaseAgent):
                 + context_line + org_line
                 + "\n" + db_context
                 + "\n\nRaw Data:\n"
-                + json.dumps(raw_data)
+                # Page extracts skip the summary prompt: they are long, untrusted
+                # third-party text; the Profiler gets them sanitized and capped.
+                + json.dumps({k: v for k, v in raw_data.items() if k != "page_extracts"})
             )
 
             try:
