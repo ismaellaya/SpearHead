@@ -52,7 +52,7 @@ Dashboard (Next.js :3000)
 
 ### Agents
 
-- **ScoutAgent** — OSINT across 10+ sources: Google/DuckDuckGo (HTML backend), GitHub, Wayback Machine, WHOIS, DNS, crt.sh, Hunter.io, HIBP, and Apify (Instagram, TikTok). Temperature: `0.3`.
+- **ScoutAgent** — OSINT across 10+ sources: web search (Google via Decodo, DuckDuckGo fallback) plus full-page extracts of the top public results, GitHub, Wayback Machine, WHOIS, DNS, crt.sh, Hunter.io, HIBP, and Apify (Instagram, TikTok). Temperature: `0.3`.
 - **ProfilerAgent** — Extracts entities (Person, Email, Company, Website, Location, Topic, Username…) into a Neo4j graph; infers email address patterns from org domains; enriches nodes with OSINT evidence; respects annotations from previous runs. Temperature: `0.1`.
 - **AttackAgent** — Generates up to 3 spear-phishing variations per target using 3 persuasion angles (Authority, Rapport, Opportunity) via Graph RAG. Temperature: `0.85`.
 - **ReviewerAgent** — Scores realism 0–10, identifies detection vectors, and provides improved subject/body. Temperature: `0.2`.
@@ -90,7 +90,8 @@ Set `LLM_PROVIDER` to `local`, `gemini`, `claude`, or `openai`. The LLM retries 
 
 | Tool | Key required | What it finds |
 |------|-------------|---------------|
-| Google / DuckDuckGo | — | Web profiles, job history, mentions, conference talks |
+| Web search | — (DuckDuckGo) · `DECODO_API_KEY` (optional, Google) | Web profiles, job history, mentions, conference talks |
+| Decodo page extracts | `DECODO_API_KEY` (optional, $5 free credit) | Full text (Markdown) of the top public pages for the Profiler |
 | GitHub | `GITHUB_TOKEN` (optional, 5000 req/h vs 60) | Public repos, languages, topics, bio |
 | Wayback Machine | — | Archived URLs (domain targets only) |
 | WHOIS | — | Domain registrant, registrar, dates (domain targets only) |
@@ -122,7 +123,10 @@ SpearHead/
 │   │   ├── use_case.py     # Use-case registry & prompt context
 │   │   └── exceptions.py   # Typed exception hierarchy
 │   ├── tools/              # OSINT integrations
-│   │   ├── google_search.py
+│   │   ├── google_search.py   # DuckDuckGo backend + shared result filters
+│   │   ├── decodo_client.py   # Decodo Web Data API client
+│   │   ├── decodo_search.py   # Google SERP via Decodo
+│   │   ├── page_enricher.py   # Full-page extracts of top results
 │   │   ├── github_osint.py
 │   │   ├── hunter_search.py
 │   │   ├── wayback_search.py
@@ -240,6 +244,11 @@ HUNTER_API_KEY=         # Hunter.io email finder (25 searches/month free)
 APIFY_API_TOKEN=        # Apify social scraping — Instagram & TikTok profiles
 APIFY_ENABLED=true      # Set to false to disable Apify without removing the key
 HIBP_API_KEY=           # HIBP individual email lookup (paid key — $3.50/mo)
+DECODO_API_KEY=         # Decodo Web Data API — Google SERP + full-page extracts ($5 free credit)
+DECODO_ENABLED=true     # Set to false to go back to DuckDuckGo without removing the key
+DECODO_GEO=             # Search country, e.g. Spain (empty = US)
+DECODO_ENRICH_TOP_N=3   # Top public pages fetched in full (0 = off)
+DECODO_ENRICH_MAX_CHARS=2000  # Max characters kept per page extract
 ```
 
 > **Dashboard Settings** — API keys can also be updated at runtime from **Settings → OSINT Tools** (persisted to `.env`). Use the **Test** button to verify each key before running a scan.
@@ -320,7 +329,7 @@ POST /resume-pipeline/{run_id}
 | `GET` | `/history` | List saved pipeline results | — |
 | `GET` | `/config/tools` | Which optional API keys are configured | — |
 | `POST` | `/config/tools` | Update OSINT API keys at runtime | — |
-| `POST` | `/config/tools/test` | Validate configured keys (GitHub, Hunter.io, HIBP) | — |
+| `POST` | `/config/tools/test` | Validate configured keys (GitHub, Hunter.io, HIBP, Decodo) | — |
 
 Interactive docs available at `http://localhost:8000/docs` (Swagger UI).
 
@@ -390,7 +399,9 @@ python -c "from spearhead_pro import ReportingAgent; print('Pro installed')"
 
 **LLM not responding** — For Ollama: verify the model is pulled (`ollama pull llama3`). For cloud providers: check your API key in `.env` or Settings → LLM Config. The LLM retries up to 3 times (1s / 5s / 15s).
 
-**DuckDuckGo returns no results** — DuckDuckGo rate-limits aggressive queries. Wait 30–60 seconds between runs. Try simplifying the target name or disabling Deep Search.
+**DuckDuckGo returns no results** — DuckDuckGo rate-limits aggressive queries. Wait 30–60 seconds between runs. Try simplifying the target name or disabling Deep Search. Setting `DECODO_API_KEY` avoids this by searching Google through Decodo.
+
+**Decodo search falls back to DuckDuckGo** — Check the backend log: `Decodo rejected the API key` means the key is wrong (use **Test** in Settings). `Page extracts: 0/3` is normal when the top results are login-walled sites (LinkedIn, Instagram…) or PDFs, which are skipped by design.
 
 **Windows encoding errors (cp1252)** — Run `chcp 65001` in cmd/PowerShell, or set `PYTHONUTF8=1` in your environment. All source files include `# -*- coding: utf-8 -*-`.
 
